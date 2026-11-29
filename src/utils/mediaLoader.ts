@@ -1,20 +1,28 @@
 import { MediaAsset, MediaType } from '../types/editor';
 import { generateId } from './constants';
 
+const MAX_WAVEFORM_DECODE_BYTES = 25 * 1024 * 1024; // 25 MB cap so large 4K MP4/MOV never freezes RAM
+
 function detectMediaType(file: File): MediaType {
   const lower = file.name.toLowerCase();
   if (
     file.type.startsWith('video/') ||
     lower.endsWith('.mp4') ||
     lower.endsWith('.mov') ||
-    lower.endsWith('.webm')
+    lower.endsWith('.webm') ||
+    lower.endsWith('.mkv') ||
+    lower.endsWith('.m4v') ||
+    lower.endsWith('.avi')
   ) {
     return 'video';
   }
   if (
     file.type.startsWith('audio/') ||
     lower.endsWith('.mp3') ||
-    lower.endsWith('.wav')
+    lower.endsWith('.wav') ||
+    lower.endsWith('.ogg') ||
+    lower.endsWith('.m4a') ||
+    lower.endsWith('.aac')
   ) {
     return 'audio';
   }
@@ -26,15 +34,63 @@ function getExtension(name: string): string {
   return parts.length > 1 ? parts[parts.length - 1].toUpperCase() : 'MEDIA';
 }
 
-async function extractAudioWaveform(url: string, samples = 96): Promise<number[]> {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return generateFallbackWaveform(samples);
-    const response = await fetch(url);
-    const buffer = await response.arrayBuffer();
+export function generateFallbackWaveform(samples = 80, seed = 1): number[] {
+  const arr: number[] = [];
+  for (let i = 0; i < samples; i++) {
+    const val = 0.25 + 0.55 * Math.abs(Math.sin((i + seed) * 0.35) * Math.cos((i + seed) * 0.13));
+    arr.push(Number(val.toFixed(2)));
+  }
+  return arr;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
+
+async function extractAudioWaveformFromFile(
+  file: File,
+  samples = 84
+): Promise<number[]> {
+  const fallback = generateFallbackWaveform(samples, file.name.length);
+  // Skip heavy full-file PCM decode for large video files (> 25 MB) so import never hangs
+  if (file.size > MAX_WAVEFORM_DECODE_BYTES) {
+    return fallback;
+  }
+
+  const decodeTask = (async () => {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return fallback;
+
+    const buffer = await file.arrayBuffer();
     const ctx = new AudioCtx();
     try {
-      const audioBuffer = await ctx.decodeAudioData(buffer);
+      const audioBuffer = await ctx.decodeAudioData(buffer.slice(0));
       const raw = audioBuffer.getChannelData(0);
       const blockSize = Math.max(1, Math.floor(raw.length / samples));
       const peaks: number[] = [];
@@ -52,18 +108,9 @@ async function extractAudioWaveform(url: string, samples = 96): Promise<number[]
     } finally {
       await ctx.close().catch(() => {});
     }
-  } catch {
-    return generateFallbackWaveform(samples);
-  }
-}
+  })();
 
-export function generateFallbackWaveform(samples = 80): number[] {
-  const arr: number[] = [];
-  for (let i = 0; i < samples; i++) {
-    const val = 0.25 + 0.55 * Math.abs(Math.sin(i * 0.35) * Math.cos(i * 0.13));
-    arr.push(Number(val.toFixed(2)));
-  }
-  return arr;
+  return withTimeout(decodeTask, 3000, fallback);
 }
 
 function extractVideoMetadata(
@@ -71,51 +118,74 @@ function extractVideoMetadata(
 ): Promise<{ duration: number; width: number; height: number; thumbnail: string }> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
-    video.preload = 'metadata';
+    video.preload = 'auto';
     video.muted = true;
     video.playsInline = true;
-    video.src = url;
 
     let done = false;
+    let bestDur = 10;
+    let bestW = 1920;
+    let bestH = 1080;
+
     const finish = (duration: number, width: number, height: number, thumbnail: string) => {
       if (done) return;
       done = true;
+      clearTimeout(timer);
+      video.onloadedmetadata = null;
+      video.onloadeddata = null;
+      video.onseeked = null;
+      video.onerror = null;
       resolve({ duration, width, height, thumbnail });
     };
 
+    const captureThumb = (): string => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 180;
+        const ctx = canvas.getContext('2d');
+        if (ctx && video.videoWidth > 0 && video.videoHeight > 0) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', 0.72);
+        }
+      } catch {
+        // ignore taint/codec errors
+      }
+      return '';
+    };
+
     const timer = setTimeout(() => {
-      finish(10, 1920, 1080, '');
-    }, 6000);
+      finish(bestDur, bestW, bestH, captureThumb());
+    }, 4000);
 
     video.onloadedmetadata = () => {
-      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
-      const w = video.videoWidth || 1920;
-      const h = video.videoHeight || 1080;
-      video.currentTime = Math.min(0.5, dur * 0.15);
+      bestDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
+      bestW = video.videoWidth || 1920;
+      bestH = video.videoHeight || 1080;
+      try {
+        video.currentTime = Math.min(0.4, bestDur * 0.1);
+      } catch {
+        // fallback handled by onloadeddata/timer
+      }
+    };
 
-      video.onseeked = () => {
-        clearTimeout(timer);
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = 240;
-          canvas.height = 135;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            finish(dur, w, h, canvas.toDataURL('image/jpeg', 0.72));
-            return;
-          }
-        } catch {
-          // ignore
-        }
-        finish(dur, w, h, '');
-      };
+    video.onseeked = () => {
+      finish(bestDur, bestW, bestH, captureThumb());
+    };
+
+    video.onloadeddata = () => {
+      const thumb = captureThumb();
+      if (thumb) {
+        finish(bestDur, bestW, bestH, thumb);
+      }
     };
 
     video.onerror = () => {
-      clearTimeout(timer);
-      finish(10, 1920, 1080, '');
+      finish(bestDur, bestW, bestH, '');
     };
+
+    video.src = url;
+    video.load();
   });
 }
 
@@ -123,88 +193,115 @@ function extractAudioDuration(url: string): Promise<number> {
   return new Promise((resolve) => {
     const audio = document.createElement('audio');
     audio.preload = 'metadata';
-    audio.src = url;
-    const timer = setTimeout(() => resolve(10), 5000);
+    let done = false;
+    const finish = (dur: number) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(dur);
+    };
+    const timer = setTimeout(() => finish(10), 3000);
     audio.onloadedmetadata = () => {
-      clearTimeout(timer);
-      resolve(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 10);
+      finish(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 10);
     };
-    audio.onerror = () => {
-      clearTimeout(timer);
-      resolve(10);
-    };
+    audio.onerror = () => finish(10);
+    audio.src = url;
   });
 }
 
 function extractImageMetadata(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => resolve({ width: 1280, height: 720 });
+    const timer = setTimeout(() => resolve({ width: 1280, height: 720 }), 3000);
+    img.onload = () => {
+      clearTimeout(timer);
+      resolve({ width: img.naturalWidth || 1280, height: img.naturalHeight || 720 });
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve({ width: 1280, height: 720 });
+    };
     img.src = url;
   });
 }
 
-export async function importMediaFile(file: File): Promise<MediaAsset> {
+/**
+ * Creates a ready-to-use MediaAsset IMMEDIATELY (0ms, synchronous) so the user
+ * sees their imported PC files right away without waiting for decoding.
+ */
+export function createInitialMediaAsset(file: File): MediaAsset {
   const type = detectMediaType(file);
   const url = URL.createObjectURL(file);
   const id = generateId('asset');
   const extension = getExtension(file.name);
 
-  if (type === 'video') {
-    const meta = await extractVideoMetadata(url);
-    const waveform = await extractAudioWaveform(url, 84);
-    return {
-      id,
-      name: file.name,
-      type,
-      mimeType: file.type || 'video/mp4',
-      extension,
-      size: file.size,
-      url,
-      duration: meta.duration,
-      width: meta.width,
-      height: meta.height,
-      thumbnail: meta.thumbnail,
-      waveform,
-      createdAt: Date.now(),
-    };
-  }
-
-  if (type === 'audio') {
-    const [duration, waveform] = await Promise.all([
-      extractAudioDuration(url),
-      extractAudioWaveform(url, 100),
-    ]);
-    return {
-      id,
-      name: file.name,
-      type,
-      mimeType: file.type || 'audio/mpeg',
-      extension,
-      size: file.size,
-      url,
-      duration,
-      waveform,
-      createdAt: Date.now(),
-    };
-  }
-
-  const meta = await extractImageMetadata(url);
   return {
     id,
     name: file.name,
-    type: 'image',
-    mimeType: file.type || 'image/png',
+    type,
+    mimeType:
+      file.type ||
+      (type === 'video' ? 'video/mp4' : type === 'audio' ? 'audio/mpeg' : 'image/png'),
     extension,
     size: file.size,
     url,
-    duration: 5,
-    width: meta.width,
-    height: meta.height,
-    thumbnail: url,
+    duration: type === 'image' ? 5 : 10,
+    width: type === 'audio' ? undefined : 1920,
+    height: type === 'audio' ? undefined : 1080,
+    thumbnail: type === 'image' ? url : undefined,
+    waveform:
+      type === 'audio' || type === 'video'
+        ? generateFallbackWaveform(84, file.name.length)
+        : undefined,
     createdAt: Date.now(),
   };
+}
+
+/**
+ * Enriches duration, dimensions, thumbnail, and audio waveform in the background
+ * with strict timeouts so large PC files never hang import.
+ */
+export async function enrichMediaAssetMetadata(
+  file: File,
+  asset: MediaAsset
+): Promise<Partial<MediaAsset>> {
+  if (asset.type === 'video') {
+    const [meta, waveform] = await Promise.all([
+      extractVideoMetadata(asset.url),
+      extractAudioWaveformFromFile(file, 84),
+    ]);
+    return {
+      duration: meta.duration,
+      width: meta.width,
+      height: meta.height,
+      thumbnail: meta.thumbnail || asset.thumbnail,
+      waveform,
+    };
+  }
+
+  if (asset.type === 'audio') {
+    const [duration, waveform] = await Promise.all([
+      extractAudioDuration(asset.url),
+      extractAudioWaveformFromFile(file, 96),
+    ]);
+    return {
+      duration,
+      waveform,
+    };
+  }
+
+  const meta = await extractImageMetadata(asset.url);
+  return {
+    width: meta.width,
+    height: meta.height,
+    thumbnail: asset.url,
+  };
+}
+
+export async function importMediaFile(file: File): Promise<MediaAsset> {
+  const initial = createInitialMediaAsset(file);
+  const patch = await enrichMediaAssetMetadata(file, initial);
+  return { ...initial, ...patch };
 }
 
 /**
@@ -229,8 +326,8 @@ export function createSynthAudioAsset(
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // Mono
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
@@ -250,14 +347,17 @@ export function createSynthAudioAsset(
 
     if (preset === 'lofi-beat') {
       const beatPos = t % 0.5;
-      const kick = Math.exp(-beatPos * 28) * Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-beatPos * 35)) * beatPos);
+      const kick =
+        Math.exp(-beatPos * 28) *
+        Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-beatPos * 35)) * beatPos);
       const chordIdx = Math.floor(t / 3) % chordFreqs.length;
       const baseF = chordFreqs[chordIdx];
       const pad =
         0.18 * Math.sin(2 * Math.PI * baseF * t) +
         0.12 * Math.sin(2 * Math.PI * baseF * 1.25 * t) +
         0.09 * Math.sin(2 * Math.PI * baseF * 1.5 * t);
-      const hihat = (t % 0.25) < 0.03 ? (Math.random() * 2 - 1) * 0.14 * Math.exp(-((t % 0.25) * 90)) : 0;
+      const hihat =
+        t % 0.25 < 0.03 ? (Math.random() * 2 - 1) * 0.14 * Math.exp(-((t % 0.25) * 90)) : 0;
       sample = kick * 0.5 + pad + hihat;
     } else if (preset === 'cyber-synth') {
       const arpNotes = [130.81, 164.81, 196.0, 261.63, 196.0, 164.81];
@@ -309,12 +409,10 @@ export function createSynthAudioAsset(
 
 /**
  * Generates high-res demo visual images (including a Chroma Key Green Screen sample!)
- * so users can immediately test compositing, Chroma Key, animations, and export.
  */
 export function createDemoVisualAssets(): MediaAsset[] {
   const assets: MediaAsset[] = [];
 
-  // 1. Cyber City Sunset Background (1280x720)
   const bgCanvas = document.createElement('canvas');
   bgCanvas.width = 1280;
   bgCanvas.height = 720;
@@ -328,7 +426,6 @@ export function createDemoVisualAssets(): MediaAsset[] {
     bgCtx.fillStyle = sky;
     bgCtx.fillRect(0, 0, 1280, 720);
 
-    // Glowing Sun
     const sunGrad = bgCtx.createRadialGradient(640, 410, 10, 640, 410, 170);
     sunGrad.addColorStop(0, '#fef08a');
     sunGrad.addColorStop(0.5, '#fb923c');
@@ -338,7 +435,6 @@ export function createDemoVisualAssets(): MediaAsset[] {
     bgCtx.arc(640, 410, 170, 0, Math.PI * 2);
     bgCtx.fill();
 
-    // City skyline silhouettes
     bgCtx.fillStyle = '#090b14';
     const buildings = [
       [0, 460, 120, 260],
@@ -354,7 +450,6 @@ export function createDemoVisualAssets(): MediaAsset[] {
     ];
     for (const [bx, by, bw, bh] of buildings) {
       bgCtx.fillRect(bx, by, bw, bh);
-      // Neon windows
       bgCtx.fillStyle = '#00e5ff';
       for (let wy = by + 18; wy < 690; wy += 24) {
         for (let wx = bx + 14; wx < bx + bw - 14; wx += 22) {
@@ -368,7 +463,6 @@ export function createDemoVisualAssets(): MediaAsset[] {
       bgCtx.fillStyle = '#090b14';
     }
 
-    // Horizon grid
     bgCtx.strokeStyle = 'rgba(0, 229, 255, 0.35)';
     bgCtx.lineWidth = 2;
     for (let y = 550; y <= 720; y += 26) {
@@ -396,21 +490,17 @@ export function createDemoVisualAssets(): MediaAsset[] {
     });
   }
 
-  // 2. Green Screen Chroma Key Sample Subject (for testing Chroma Key Avançado!)
   const chromaCanvas = document.createElement('canvas');
   chromaCanvas.width = 720;
   chromaCanvas.height = 720;
   const cCtx = chromaCanvas.getContext('2d');
   if (cCtx) {
-    // Pure studio green screen background
     cCtx.fillStyle = '#00b140';
     cCtx.fillRect(0, 0, 720, 720);
 
-    // Stylized Creator / Mascot Badge on green screen
     cCtx.save();
     cCtx.translate(360, 360);
 
-    // Outer neon badge
     const badgeGrad = cCtx.createLinearGradient(-190, -190, 190, 190);
     badgeGrad.addColorStop(0, '#1e293b');
     badgeGrad.addColorStop(1, '#0f172a');
@@ -423,7 +513,6 @@ export function createDemoVisualAssets(): MediaAsset[] {
     cCtx.strokeStyle = '#00e5ff';
     cCtx.stroke();
 
-    // Play prism inside
     const playGrad = cCtx.createLinearGradient(-70, -80, 90, 80);
     playGrad.addColorStop(0, '#00e5ff');
     playGrad.addColorStop(1, '#a855f7');
@@ -435,7 +524,6 @@ export function createDemoVisualAssets(): MediaAsset[] {
     cCtx.closePath();
     cCtx.fill();
 
-    // Label banner (safe rounded rect compatible with all browsers)
     cCtx.fillStyle = '#f43f5e';
     cCtx.beginPath();
     const rx = -145;

@@ -50,6 +50,7 @@ interface PreviewPlayerProps {
   eyedropperActive: boolean;
   onPickChromaColor: (hex: string) => void;
   mediaCacheRef: React.MutableRefObject<MediaElementCache>;
+  renderTick?: number;
 }
 
 export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
@@ -71,6 +72,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   eyedropperActive,
   onPickChromaColor,
   mediaCacheRef,
+  renderTick = 0,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -197,6 +199,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     showGrid,
     eyedropperActive,
     mediaCacheRef,
+    renderTick,
   ]);
 
   // Interactive mouse hit-test, eyedropper & drag on canvas
