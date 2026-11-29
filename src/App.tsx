@@ -268,40 +268,73 @@ export function App() {
     }
   }, []);
 
-  // Keep DOM video/image/audio elements synchronized with imported assets
+  const renderTickRafRef = useRef<number | null>(null);
+  const scheduleMediaRender = useCallback(() => {
+    if (renderTickRafRef.current !== null) return;
+    renderTickRafRef.current = requestAnimationFrame(() => {
+      renderTickRafRef.current = null;
+      setMediaRenderTick((n) => n + 1);
+    });
+  }, []);
+
+  // Keep DOM video/image/audio elements synchronized with imported assets (and dispose removed ones)
   useEffect(() => {
     const cache = mediaCacheRef.current;
     const audioMap = audioElementsRef.current;
+    const activeIds = new Set(assets.map((a) => a.id));
+
+    // Dispose removed media elements to free RAM & decoder slots
+    cache.videos.forEach((vid, id) => {
+      if (!activeIds.has(id)) {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+        cache.videos.delete(id);
+      }
+    });
+    cache.images.forEach((_, id) => {
+      if (!activeIds.has(id)) cache.images.delete(id);
+    });
+    audioMap.forEach((aud, id) => {
+      if (!activeIds.has(id)) {
+        aud.pause();
+        aud.removeAttribute('src');
+        audioMap.delete(id);
+      }
+    });
 
     for (const asset of assets) {
       if (asset.type === 'image' && !cache.images.has(asset.id)) {
         const img = new Image();
-        img.onload = () => setMediaRenderTick((n) => n + 1);
+        img.onload = () => scheduleMediaRender();
         img.src = asset.url;
         cache.images.set(asset.id, img);
       } else if (asset.type === 'video' && !cache.videos.has(asset.id)) {
         const vid = document.createElement('video');
-        vid.preload = 'auto';
+        vid.preload = 'metadata';
         vid.playsInline = true;
         if (asset.url.startsWith('http://') || asset.url.startsWith('https://')) {
           vid.crossOrigin = 'anonymous';
         }
-        vid.onloadeddata = () => setMediaRenderTick((n) => n + 1);
-        vid.onseeked = () => setMediaRenderTick((n) => n + 1);
+        vid.onloadeddata = () => scheduleMediaRender();
+        vid.onseeked = () => {
+          if (!playStateRef.current.isPlaying) {
+            scheduleMediaRender();
+          }
+        };
         vid.src = asset.url;
-        vid.load();
         cache.videos.set(asset.id, vid);
       } else if (asset.type === 'audio' && !audioMap.has(asset.id)) {
         try {
           const aud = new Audio(asset.url);
-          aud.preload = 'auto';
+          aud.preload = 'metadata';
           audioMap.set(asset.id, aud);
         } catch {
           // ignore
         }
       }
     }
-  }, [assets]);
+  }, [assets, scheduleMediaRender]);
 
   // Compute total timeline content duration
   const timelineDuration = useMemo(() => {
@@ -351,15 +384,36 @@ export function App() {
           vid.volume = effectiveVol;
           vid.muted = effectiveVol === 0;
           vid.playbackRate = Math.max(0.25, Math.min(4, clip.speed || 1));
+          const safeDur =
+            Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : null;
+          const clampedTarget =
+            safeDur !== null ? Math.min(mediaTargetTime, Math.max(0, safeDur - 0.05)) : mediaTargetTime;
+
           if (playing) {
-            if (Math.abs(vid.currentTime - mediaTargetTime) > 0.25) {
-              vid.currentTime = Math.min(mediaTargetTime, vid.duration || mediaTargetTime);
+            if (
+              vid.readyState >= 1 &&
+              !vid.seeking &&
+              Math.abs(vid.currentTime - clampedTarget) > 0.35
+            ) {
+              try {
+                vid.currentTime = clampedTarget;
+              } catch {
+                // ignore seek error before metadata ready
+              }
             }
             if (vid.paused) vid.play().catch(() => {});
           } else {
             if (!vid.paused) vid.pause();
-            if (Math.abs(vid.currentTime - mediaTargetTime) > 0.04) {
-              vid.currentTime = Math.min(mediaTargetTime, vid.duration || mediaTargetTime);
+            if (
+              vid.readyState >= 1 &&
+              !vid.seeking &&
+              Math.abs(vid.currentTime - clampedTarget) > 0.08
+            ) {
+              try {
+                vid.currentTime = clampedTarget;
+              } catch {
+                // ignore seek error
+              }
             }
           }
         }
@@ -370,9 +424,17 @@ export function App() {
           aud.volume = effectiveVol;
           aud.muted = effectiveVol === 0;
           aud.playbackRate = Math.max(0.25, Math.min(4, clip.speed || 1));
+          const safeDur =
+            Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : null;
+          const clampedTarget =
+            safeDur !== null ? Math.min(mediaTargetTime, Math.max(0, safeDur - 0.05)) : mediaTargetTime;
           if (playing) {
-            if (Math.abs(aud.currentTime - mediaTargetTime) > 0.25) {
-              aud.currentTime = Math.min(mediaTargetTime, aud.duration || mediaTargetTime);
+            if (aud.readyState >= 1 && Math.abs(aud.currentTime - clampedTarget) > 0.35) {
+              try {
+                aud.currentTime = clampedTarget;
+              } catch {
+                // ignore
+              }
             }
             if (aud.paused) aud.play().catch(() => {});
           } else {
@@ -398,24 +460,31 @@ export function App() {
     if (!isPlaying) return;
     let rafId = 0;
     let lastTs = performance.now();
+    let lastCommitTs = lastTs;
+    // Cap React UI updates to 30fps (performance mode) or 40fps (normal) so 144Hz/240Hz monitors never saturate the main thread
+    const minFrameIntervalMs = performanceMode === 'performance' ? 33 : 25;
 
     const loop = (now: number) => {
-      const dt = Math.min(0.1, (now - lastTs) / 1000);
-      lastTs = now;
-      setCurrentTime((prev) => {
-        const next = prev + dt;
-        if (next >= playStateRef.current.timelineDuration) {
-          setIsPlaying(false);
-          return 0;
-        }
-        return next;
-      });
+      const elapsedSinceCommit = now - lastCommitTs;
+      if (elapsedSinceCommit >= minFrameIntervalMs) {
+        const dt = Math.min(0.15, (now - lastTs) / 1000);
+        lastTs = now;
+        lastCommitTs = now;
+        setCurrentTime((prev) => {
+          const next = prev + dt;
+          if (next >= playStateRef.current.timelineDuration) {
+            setIsPlaying(false);
+            return 0;
+          }
+          return next;
+        });
+      }
       rafId = requestAnimationFrame(loop);
     };
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying]);
+  }, [isPlaying, performanceMode]);
 
   // Handlers
   const handleConfirmFirstRun = (mode: PerformanceMode, diag: HardwareDiagnostics) => {

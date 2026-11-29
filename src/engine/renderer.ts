@@ -26,6 +26,10 @@ export interface MediaElementCache {
 let chromaScratchCanvas: HTMLCanvasElement | null = null;
 let chromaScratchCtx: CanvasRenderingContext2D | null = null;
 
+// Cache chroma-keyed static image canvases so playback never re-runs pixel loops on unchanged images
+const staticChromaCache = new Map<string, HTMLCanvasElement>();
+const MAX_CHROMA_CACHE = 16;
+
 function getChromaScratch(w: number, h: number): {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
@@ -280,22 +284,55 @@ export function renderFrameToCanvas(params: {
 
         // Advanced Chroma Key processing (YCbCr + spill reduction)
         if (clip.chromaKey.enabled) {
-          // In performance mode cap chroma buffer size slightly for smooth 60fps preview
-          const maxChromaDim = isPerformanceMode ? 480 : 960;
+          const maxChromaDim = isPerformanceMode ? 420 : 800;
           const chromaRatio = Math.min(1, maxChromaDim / Math.max(sW, sH));
           const cw = Math.max(8, Math.round(sW * chromaRatio));
           const ch = Math.max(8, Math.round(sH * chromaRatio));
-          const scratch = getChromaScratch(cw, ch);
-          if (scratch) {
-            scratch.ctx.drawImage(sourceEl, cropL, cropT, sW, sH, 0, 0, cw, ch);
-            const imgData = scratch.ctx.getImageData(0, 0, cw, ch);
-            applyChromaKeyToImageData(imgData, clip.chromaKey);
-            scratch.ctx.putImageData(imgData, 0, 0);
-            drawSource = scratch.canvas;
+
+          if (clip.type === 'image') {
+            const cacheKey = `${asset.id}|${cw}x${ch}|${cropL.toFixed(0)},${cropT.toFixed(
+              0
+            )},${sW.toFixed(0)},${sH.toFixed(0)}|${clip.chromaKey.keyColor}|${
+              clip.chromaKey.similarity
+            }|${clip.chromaKey.smoothness}|${clip.chromaKey.spillReduction}|${
+              clip.chromaKey.edgeChoke
+            }|${clip.chromaKey.invertMask}`;
+            let cachedCanvas = staticChromaCache.get(cacheKey);
+            if (!cachedCanvas) {
+              cachedCanvas = document.createElement('canvas');
+              cachedCanvas.width = cw;
+              cachedCanvas.height = ch;
+              const cctx = cachedCanvas.getContext('2d', { willReadFrequently: true });
+              if (cctx) {
+                cctx.drawImage(sourceEl, cropL, cropT, sW, sH, 0, 0, cw, ch);
+                const imgData = cctx.getImageData(0, 0, cw, ch);
+                applyChromaKeyToImageData(imgData, clip.chromaKey);
+                cctx.putImageData(imgData, 0, 0);
+              }
+              if (staticChromaCache.size >= MAX_CHROMA_CACHE) {
+                const firstKey = staticChromaCache.keys().next().value;
+                if (firstKey) staticChromaCache.delete(firstKey);
+              }
+              staticChromaCache.set(cacheKey, cachedCanvas);
+            }
+            drawSource = cachedCanvas;
             dSrcX = 0;
             dSrcY = 0;
             dSrcW = cw;
             dSrcH = ch;
+          } else {
+            const scratch = getChromaScratch(cw, ch);
+            if (scratch) {
+              scratch.ctx.drawImage(sourceEl, cropL, cropT, sW, sH, 0, 0, cw, ch);
+              const imgData = scratch.ctx.getImageData(0, 0, cw, ch);
+              applyChromaKeyToImageData(imgData, clip.chromaKey);
+              scratch.ctx.putImageData(imgData, 0, 0);
+              drawSource = scratch.canvas;
+              dSrcX = 0;
+              dSrcY = 0;
+              dSrcW = cw;
+              dSrcH = ch;
+            }
           }
         }
 

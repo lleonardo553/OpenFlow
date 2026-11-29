@@ -172,6 +172,22 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   } | null>(null);
 
   const [scrubbing, setScrubbing] = useState(false);
+  const [viewportScroll, setViewportScroll] = useState({ left: 0, width: 1400 });
+
+  useEffect(() => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    const syncViewport = () => {
+      setViewportScroll((prev) =>
+        Math.abs(prev.left - el.scrollLeft) > 80 || Math.abs(prev.width - el.clientWidth) > 40
+          ? { left: el.scrollLeft, width: el.clientWidth || 1400 }
+          : prev
+      );
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   const assetsById = useMemo(() => {
     const map = new Map<string, MediaAsset>();
@@ -215,13 +231,22 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return 300;
   }, [pxPerSec]);
 
+  // Virtualized ruler ticks: only render ticks near the visible scroll viewport (prevents 10,000+ DOM nodes on long 3h videos!)
   const rulerTicks = useMemo(() => {
+    const minVisibleSec = Math.max(0, (viewportScroll.left - 300) / pxPerSec);
+    const maxVisibleSec = Math.min(
+      timelineTotalSec,
+      (viewportScroll.left + viewportScroll.width + 300) / pxPerSec
+    );
+    const firstTick = Math.floor(minVisibleSec / tickIntervalSec) * tickIntervalSec;
     const ticks: number[] = [];
-    for (let t = 0; t <= timelineTotalSec; t += tickIntervalSec) {
-      ticks.push(t);
+    for (let t = firstTick; t <= maxVisibleSec + tickIntervalSec && ticks.length < 160; t += tickIntervalSec) {
+      if (t >= 0 && t <= timelineTotalSec) {
+        ticks.push(t);
+      }
     }
     return ticks;
-  }, [timelineTotalSec, tickIntervalSec]);
+  }, [timelineTotalSec, tickIntervalSec, viewportScroll.left, viewportScroll.width, pxPerSec]);
 
   const q = layerQuery.trim().toLowerCase();
   const visibleTracks = useMemo(() => {
@@ -246,11 +271,18 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS, x / pxPerSec));
   };
 
-  // Sync vertical scroll between lanes and track headers
+  // Sync vertical scroll between lanes and track headers + update virtualized ruler window
   const handleLanesScroll = () => {
-    if (timelineScrollRef.current && trackHeadersScrollRef.current) {
-      trackHeadersScrollRef.current.scrollTop = timelineScrollRef.current.scrollTop;
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    if (trackHeadersScrollRef.current) {
+      trackHeadersScrollRef.current.scrollTop = el.scrollTop;
     }
+    setViewportScroll((prev) =>
+      Math.abs(prev.left - el.scrollLeft) > 80
+        ? { left: el.scrollLeft, width: el.clientWidth || prev.width }
+        : prev
+    );
   };
 
   const handleHeadersScroll = () => {
