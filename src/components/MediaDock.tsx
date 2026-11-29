@@ -962,18 +962,25 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                   Importe um vídeo ou áudio na aba <strong>Mídia</strong> primeiro para gerar legendas automáticas a partir dele.
                 </div>
               ) : (
-                <select
-                  value={activeCaptionSource?.key || ''}
-                  onChange={(e) => setSelectedCaptionSourceKey(e.target.value)}
-                  disabled={isTranscribing}
-                  className="w-full rounded-lg bg-[#181b26] border border-white/10 px-2.5 py-2 text-xs text-white outline-none focus:border-cyan-400"
-                >
-                  {captionSources.map((src) => (
-                    <option key={src.key} value={src.key}>
-                      {src.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-1.5">
+                  <select
+                    value={activeCaptionSource?.key || ''}
+                    onChange={(e) => setSelectedCaptionSourceKey(e.target.value)}
+                    disabled={isTranscribing}
+                    className="w-full rounded-lg bg-[#181b26] border border-white/10 px-2.5 py-2 text-xs text-white outline-none focus:border-cyan-400"
+                  >
+                    {captionSources.map((src) => (
+                      <option key={src.key} value={src.key}>
+                        {src.label}
+                      </option>
+                    ))}
+                  </select>
+                  {activeCaptionSource?.isDemo && (
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[10px] text-amber-200 leading-snug">
+                      ⚠️ Este item é uma trilha instrumental de demonstração (sem voz falada). Selecione ou importe um vídeo/áudio com voz para a IA transcrever!
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -1086,8 +1093,17 @@ export const MediaDock: React.FC<MediaDockProps> = ({
             </div>
 
             {captionError && (
-              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2.5 py-2 text-[11px] text-rose-200 leading-relaxed">
-                {captionError}
+              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2.5 py-2 text-[11px] text-rose-200 leading-relaxed space-y-2">
+                <div>{captionError}</div>
+                {activeCaptionSource && !isTranscribing && (
+                  <button
+                    type="button"
+                    onClick={handleAutoAnalyzeAudioTrack}
+                    className="w-full py-1.5 px-2 rounded-md bg-white/10 hover:bg-white/15 text-white font-semibold text-[11px] transition cursor-pointer"
+                  >
+                    Usar Detecção de Fala Offline (VAD) neste áudio
+                  </button>
+                )}
               </div>
             )}
 
