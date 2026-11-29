@@ -87,25 +87,37 @@ interface TimelinePanelProps {
 function getClipColors(type: TimelineClip['type']): string {
   switch (type) {
     case 'video':
-      return 'bg-indigo-600/80 border-indigo-400/70';
+      return 'bg-[#263547] border-[#3a526e]';
     case 'audio':
-      return 'bg-emerald-600/80 border-emerald-400/70';
+      return 'bg-[#1b3633] border-[#2c5752]';
     case 'image':
-      return 'bg-sky-600/80 border-sky-400/70';
+      return 'bg-[#243240] border-[#384d63]';
     case 'text':
-      return 'bg-amber-600/80 border-amber-400/70';
+      return 'bg-[#3b3126] border-[#5c4c3b]';
     case 'caption':
-      return 'bg-cyan-600/80 border-cyan-300/80';
+      return 'bg-[#1f3438] border-[#2f545b]';
     case 'emoji':
-      return 'bg-pink-600/80 border-pink-400/70';
+      return 'bg-[#332a3b] border-[#51425e]';
     case 'effect':
-      return 'bg-purple-600/80 border-purple-400/70';
+      return 'bg-[#2e2938] border-[#4a4259]';
     default:
-      return 'bg-zinc-600/80 border-zinc-400/70';
+      return 'bg-[#27272b] border-[#3f3f46]';
   }
 }
 
-export const TimelinePanel: React.FC<TimelinePanelProps> = ({
+function buildWaveformPolyline(waveform: number[]): string {
+  const len = Math.min(waveform.length, 48);
+  if (len < 2) return '0,100 100,100';
+  const pts: string[] = [];
+  for (let i = 0; i < len; i++) {
+    const x = ((i / (len - 1)) * 100).toFixed(1);
+    const y = (100 - Math.max(10, Math.min(95, waveform[i] * 92))).toFixed(1);
+    pts.push(`${x},${y}`);
+  }
+  return `0,100 ${pts.join(' ')} 100,100`;
+}
+
+export const TimelinePanel: React.FC<TimelinePanelProps> = React.memo(({
   height,
   tracks,
   clips,
@@ -407,16 +419,16 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   return (
     <section
       style={{ height }}
-      className="shrink-0 bg-[#0e1017] border-t border-white/10 flex flex-col overflow-hidden"
+      className="shrink-0 bg-[#141416] border-t border-white/[0.07] flex flex-col overflow-hidden"
     >
       {/* Active Mouse Placement Mode Banner ("Onde está o mouse") */}
       {placementAsset && (
-        <div className="h-9 shrink-0 px-3 bg-cyan-500/20 border-b border-cyan-400/50 flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 text-cyan-100 font-semibold truncate">
-            <MousePointerClick className="w-4 h-4 text-cyan-300 shrink-0 animate-pulse" />
+        <div className="h-8 shrink-0 px-3 bg-[#1b292a] border-b border-[#00d2d3]/40 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-zinc-100 font-medium truncate">
+            <MousePointerClick className="w-3.5 h-3.5 text-[#00d2d3] shrink-0" />
             <span className="truncate">
-              <strong>Modo Posicionar com Mouse:</strong> clique na camada e instante da timeline onde deseja soltar{' '}
-              <span className="text-cyan-300">"{placementAsset.name}"</span>
+              Clique na camada e instante da timeline para soltar{' '}
+              <span className="text-[#00d2d3] font-semibold">"{placementAsset.name}"</span>
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -424,36 +436,36 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               <button
                 type="button"
                 onClick={() => onDropAssetAt(placementAsset, 'NEW_TRACK', currentTime)}
-                className="px-2.5 py-1 rounded-md bg-indigo-500 hover:bg-indigo-400 text-white text-[11px] font-bold transition cursor-pointer"
+                className="px-2 py-0.5 rounded bg-[#00d2d3] hover:bg-[#19e3e4] text-black text-[11px] font-bold transition cursor-pointer"
               >
-                + Soltar em Nova Camada
+                + Nova Camada
               </button>
             )}
             <button
               type="button"
               onClick={onCancelPlacement}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/40 hover:bg-black/60 text-zinc-200 text-[11px] transition cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-zinc-200 text-[11px] transition cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
-              Cancelar (Esc)
+              <X className="w-3 h-3" />
+              Cancelar
             </button>
           </div>
         </div>
       )}
 
-      {/* Timeline Toolbar (CapCut PC Tools) */}
-      <div className="h-10 shrink-0 px-3 border-b border-white/8 bg-[#12151f] flex items-center justify-between gap-2 overflow-x-auto">
+      {/* Timeline Toolbar (Minimalist CapCut PC Tools) */}
+      <div className="h-9 shrink-0 px-3 border-b border-white/[0.06] bg-[#161618] flex items-center justify-between gap-2 overflow-x-auto">
         <div className="flex items-center gap-1 shrink-0">
           {/* Select (A) vs Blade (B) Tool Switcher */}
-          <div className="flex items-center bg-[#0c0e14] border border-white/10 rounded-md p-0.5 mr-1">
+          <div className="flex items-center bg-[#101012] border border-white/[0.07] rounded-md p-0.5 mr-1">
             <button
               type="button"
               onClick={() => onChangeTool('select')}
               title="Ferramenta Selecionar (Tecla A)"
               className={`p-1 rounded transition cursor-pointer ${
                 activeTool === 'select'
-                  ? 'bg-cyan-400 text-black'
-                  : 'text-zinc-400 hover:text-white'
+                  ? 'bg-[#2a2a30] text-[#00d2d3]'
+                  : 'text-zinc-500 hover:text-zinc-200'
               }`}
             >
               <MousePointer2 className="w-3.5 h-3.5" />
@@ -461,11 +473,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             <button
               type="button"
               onClick={() => onChangeTool('blade')}
-              title="Ferramenta Lâmina / Cortar (Tecla B) — clique em qualquer clipe para dividir"
+              title="Ferramenta Lâmina / Cortar (Tecla B)"
               className={`p-1 rounded transition cursor-pointer ${
                 activeTool === 'blade'
-                  ? 'bg-amber-400 text-black'
-                  : 'text-zinc-400 hover:text-white'
+                  ? 'bg-[#2a2a30] text-[#00d2d3]'
+                  : 'text-zinc-500 hover:text-zinc-200'
               }`}
             >
               <Scissors className="w-3.5 h-3.5" />
@@ -476,10 +488,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             type="button"
             onClick={onSplitAtPlayhead}
             disabled={!selectedClipId}
-            title="Dividir clipe na agulha (Ctrl+B ou S) · Ctrl+Shift+B divide todas"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-35 border border-cyan-500/30 text-cyan-200 text-xs font-semibold transition cursor-pointer"
+            title="Dividir clipe na agulha (Ctrl+B ou S)"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#222226] hover:bg-[#2c2c31] disabled:opacity-35 border border-white/[0.07] text-zinc-200 text-[11px] font-medium transition cursor-pointer"
           >
-            <Scissors className="w-3.5 h-3.5" />
+            <Scissors className="w-3 h-3 text-[#00d2d3]" />
             Dividir
           </button>
 
@@ -544,11 +556,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             type="button"
             disabled={!canAddMoreLayers}
             onClick={() => onAddTrack('visual')}
-            title="Adicionar camada de Vídeo / Texto / Emoji / Efeito (até 30 camadas)"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 disabled:opacity-35 text-indigo-200 text-[11px] font-semibold transition cursor-pointer"
+            title="Adicionar camada de Vídeo / Texto (até 30 camadas)"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#222226] hover:bg-[#2c2c31] disabled:opacity-35 text-zinc-300 text-[11px] font-medium transition cursor-pointer"
           >
             <Plus className="w-3 h-3" />
-            <Film className="w-3 h-3" />
+            <Film className="w-3 h-3 text-zinc-400" />
             Vídeo
           </button>
           <button
@@ -556,20 +568,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             disabled={!canAddMoreLayers}
             onClick={() => onAddTrack('audio')}
             title="Adicionar camada de Áudio (até 30 camadas)"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-35 text-emerald-200 text-[11px] font-semibold transition cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#222226] hover:bg-[#2c2c31] disabled:opacity-35 text-zinc-300 text-[11px] font-medium transition cursor-pointer"
           >
             <Plus className="w-3 h-3" />
-            <Music className="w-3 h-3" />
+            <Music className="w-3 h-3 text-zinc-400" />
             Áudio
           </button>
 
-          <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 ${
-              tracks.length >= MAX_LAYERS
-                ? 'bg-amber-500/20 text-amber-300'
-                : 'bg-white/6 text-zinc-400'
-            }`}
-          >
+          <span className="px-2 py-0.5 rounded bg-white/[0.05] text-zinc-400 text-[10px] font-medium flex items-center gap-1">
             <Layers className="w-3 h-3" />
             {tracks.length}/{MAX_LAYERS}
           </span>
@@ -630,9 +636,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       {/* Main Timeline Grid */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Track Headers (with Drag-and-Drop Reorder between layers!) */}
-        <div className="w-56 shrink-0 bg-[#11141d] border-r border-white/10 flex flex-col overflow-hidden">
-          <div className="h-7 shrink-0 border-b border-white/8 px-2.5 flex items-center justify-between text-[10px] font-semibold uppercase text-zinc-500">
-            <span>Arraste ⋮⋮ para mover camadas</span>
+        <div className="w-56 shrink-0 bg-[#161618] border-r border-white/[0.07] flex flex-col overflow-hidden">
+          <div className="h-7 shrink-0 border-b border-white/[0.06] px-2.5 flex items-center justify-between text-[10px] font-medium uppercase text-zinc-500">
+            <span>Camadas (arraste ⋮⋮)</span>
             <span>{tracks.length}/30</span>
           </div>
           <div
@@ -983,7 +989,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                               origTrackId: clip.trackId,
                             });
                           }}
-                          className={`absolute rounded-lg border overflow-hidden select-none group transition-shadow ${
+                          className={`absolute rounded-md border overflow-hidden select-none group ${
                             placementAsset
                               ? 'pointer-events-none opacity-75'
                               : activeTool === 'blade'
@@ -993,22 +999,24 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             isDisabled ? 'opacity-35 grayscale' : ''
                           } ${
                             isSelected
-                              ? 'ring-2 ring-cyan-300 shadow-lg shadow-cyan-500/25 z-10'
+                              ? 'ring-2 ring-white z-10'
                               : matchesSearch
-                              ? 'ring-2 ring-amber-400'
+                              ? 'ring-1 ring-[#00d2d3]'
                               : 'hover:brightness-110'
                           }`}
                         >
                           {asset?.waveform && (clip.type === 'audio' || clip.type === 'video') && (
-                            <div className="absolute inset-x-1 bottom-0.5 top-4 flex items-end gap-[1px] opacity-35 pointer-events-none">
-                              {asset.waveform.slice(0, 48).map((amp, i) => (
-                                <div
-                                  key={i}
-                                  className="flex-1 bg-white rounded-t-sm"
-                                  style={{ height: `${Math.max(12, amp * 100)}%` }}
-                                />
-                              ))}
-                            </div>
+                            <svg
+                              viewBox="0 0 100 100"
+                              preserveAspectRatio="none"
+                              className="absolute inset-x-0 bottom-0 top-4 w-full h-[calc(100%-16px)] opacity-25 pointer-events-none"
+                            >
+                              <polygon
+                                points={buildWaveformPolyline(asset.waveform)}
+                                fill="currentColor"
+                                className="text-white"
+                              />
+                            </svg>
                           )}
 
                           <div className="relative z-10 px-2 py-0.5 flex items-center justify-between gap-1 text-[10px] font-semibold text-white truncate pointer-events-none">
@@ -1084,16 +1092,16 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               })}
             </div>
 
-            {/* Playhead Needle */}
+            {/* Playhead Needle (Minimalist CapCut white/cyan needle) */}
             <div
               style={{ left: currentTime * pxPerSec }}
-              className="absolute top-0 bottom-0 w-px bg-cyan-400 z-30 pointer-events-none shadow-[0_0_8px_rgba(0,229,255,0.9)]"
+              className="absolute top-0 bottom-0 w-px bg-white z-30 pointer-events-none"
             >
-              <div className="w-3 h-3 -ml-[5.5px] bg-cyan-400 rotate-45 rounded-xs shadow" />
+              <div className="w-2.5 h-2.5 -ml-[4.5px] bg-[#00d2d3] rotate-45 rounded-xs" />
             </div>
           </div>
         </div>
       </div>
     </section>
   );
-};
+});

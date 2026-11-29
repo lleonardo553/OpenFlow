@@ -1,8 +1,6 @@
 import { MediaAsset, MediaType } from '../types/editor';
 import { generateId } from './constants';
 
-const MAX_WAVEFORM_DECODE_BYTES = 25 * 1024 * 1024; // 25 MB cap so large 4K MP4/MOV never freezes RAM
-
 function detectMediaType(file: File): MediaType {
   const lower = file.name.toLowerCase();
   if (
@@ -34,83 +32,18 @@ function getExtension(name: string): string {
   return parts.length > 1 ? parts[parts.length - 1].toUpperCase() : 'MEDIA';
 }
 
-export function generateFallbackWaveform(samples = 80, seed = 1): number[] {
+export function generateFallbackWaveform(samples = 64, seed = 1): number[] {
   const arr: number[] = [];
   for (let i = 0; i < samples; i++) {
-    const val = 0.25 + 0.55 * Math.abs(Math.sin((i + seed) * 0.35) * Math.cos((i + seed) * 0.13));
+    const val =
+      0.22 +
+      0.58 *
+        Math.abs(
+          Math.sin((i + seed * 3) * 0.37) * Math.cos((i + seed * 7) * 0.17)
+        );
     arr.push(Number(val.toFixed(2)));
   }
   return arr;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        resolve(fallback);
-      }
-    }, ms);
-
-    promise
-      .then((val) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(val);
-        }
-      })
-      .catch(() => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(fallback);
-        }
-      });
-  });
-}
-
-async function extractAudioWaveformFromFile(
-  file: File,
-  samples = 84
-): Promise<number[]> {
-  const fallback = generateFallbackWaveform(samples, file.name.length);
-  // Skip heavy full-file PCM decode for large video files (> 25 MB) so import never hangs
-  if (file.size > MAX_WAVEFORM_DECODE_BYTES) {
-    return fallback;
-  }
-
-  const decodeTask = (async () => {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return fallback;
-
-    const buffer = await file.arrayBuffer();
-    const ctx = new AudioCtx();
-    try {
-      const audioBuffer = await ctx.decodeAudioData(buffer.slice(0));
-      const raw = audioBuffer.getChannelData(0);
-      const blockSize = Math.max(1, Math.floor(raw.length / samples));
-      const peaks: number[] = [];
-      for (let i = 0; i < samples; i++) {
-        let max = 0;
-        const offset = i * blockSize;
-        const step = Math.max(1, Math.floor(blockSize / 64));
-        for (let j = 0; j < blockSize && offset + j < raw.length; j += step) {
-          const val = Math.abs(raw[offset + j]);
-          if (val > max) max = val;
-        }
-        peaks.push(Math.min(1, Math.max(0.05, max)));
-      }
-      return peaks;
-    } finally {
-      await ctx.close().catch(() => {});
-    }
-  })();
-
-  return withTimeout(decodeTask, 3000, fallback);
 }
 
 function extractVideoMetadata(
@@ -274,36 +207,26 @@ export function createInitialMediaAsset(file: File): MediaAsset {
 }
 
 /**
- * Enriches duration, dimensions, thumbnail, and audio waveform in the background
- * with strict timeouts so large PC files never hang import.
+ * Enriches duration, dimensions, and thumbnail in the background with strict timeouts.
+ * Never calls heavy main-thread AudioContext.decodeAudioData on import so large files never freeze the browser.
  */
 export async function enrichMediaAssetMetadata(
-  file: File,
+  _file: File,
   asset: MediaAsset
 ): Promise<Partial<MediaAsset>> {
   if (asset.type === 'video') {
-    const [meta, waveform] = await Promise.all([
-      extractVideoMetadata(asset.url),
-      extractAudioWaveformFromFile(file, 84),
-    ]);
+    const meta = await extractVideoMetadata(asset.url);
     return {
       duration: meta.duration,
       width: meta.width,
       height: meta.height,
       thumbnail: meta.thumbnail || asset.thumbnail,
-      waveform,
     };
   }
 
   if (asset.type === 'audio') {
-    const [duration, waveform] = await Promise.all([
-      extractAudioDuration(asset.url),
-      extractAudioWaveformFromFile(file, 96),
-    ]);
-    return {
-      duration,
-      waveform,
-    };
+    const duration = await extractAudioDuration(asset.url);
+    return { duration };
   }
 
   const meta = await extractImageMetadata(asset.url);

@@ -253,18 +253,23 @@ export function App() {
     handleUseTemplate('chroma-studio');
   }, [handleUseTemplate]);
 
-  // Initial Demo load on first mount
+  // Start clean & lightweight like CapCut Desktop PC (Templates / Demo remain 1 click away)
   const demoLoadedRef = useRef(false);
   useEffect(() => {
     if (!demoLoadedRef.current) {
       demoLoadedRef.current = true;
-      const bundle = buildTemplateProject('chroma-studio');
+      const bundle = buildBlankProject({
+        name: 'Projeto Sem Título',
+        resolution: '1080p',
+        aspectRatio: '16:9',
+        fps: 60,
+      });
       setProjectSettings(bundle.settings);
       setAssets(bundle.assets);
       setTracks(bundle.tracks);
       setClips(bundle.clips);
-      setCurrentTime(bundle.initialTime);
-      setSelectedClipId(bundle.clips[1]?.id || bundle.clips[0]?.id || null);
+      setCurrentTime(0);
+      setSelectedClipId(null);
     }
   }, []);
 
@@ -351,6 +356,8 @@ export function App() {
     clips,
   });
   playStateRef.current = { isPlaying, currentTime, timelineDuration, tracks, clips };
+
+  const getCurrentTime = useCallback(() => playStateRef.current.currentTime, []);
 
   const syncMediaElementsAtTime = useCallback((time: number, playing: boolean) => {
     const { tracks: curTracks, clips: curClips } = playStateRef.current;
@@ -461,8 +468,8 @@ export function App() {
     let rafId = 0;
     let lastTs = performance.now();
     let lastCommitTs = lastTs;
-    // Cap React UI updates to 30fps (performance mode) or 40fps (normal) so 144Hz/240Hz monitors never saturate the main thread
-    const minFrameIntervalMs = performanceMode === 'performance' ? 33 : 25;
+    // Smooth, stable React clock updates (24fps in performance mode, 30fps in normal) while native <video> plays at full hardware fps
+    const minFrameIntervalMs = performanceMode === 'performance' ? 42 : 33;
 
     const loop = (now: number) => {
       const elapsedSinceCommit = now - lastCommitTs;
@@ -1413,7 +1420,7 @@ export function App() {
   };
 
   return (
-    <div className="w-screen h-screen bg-[#0b0c10] text-zinc-100 flex flex-col overflow-hidden select-none">
+    <div className="w-screen h-screen bg-[#0f0f11] text-zinc-100 flex flex-col overflow-hidden select-none">
       {/* Hidden Global Import File Input for Ctrl+I */}
       <input
         ref={quickImportInputRef}
@@ -1432,13 +1439,13 @@ export function App() {
 
       {/* Global Window Drag-and-Drop Overlay for PC Files */}
       {windowFileDragOver && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center pointer-events-none p-6">
-          <div className="rounded-3xl border-2 border-dashed border-cyan-400 bg-[#121622]/95 px-12 py-10 text-center shadow-2xl shadow-cyan-500/20">
-            <div className="text-lg font-extrabold text-cyan-300">
-              Solte aqui para importar no OpenFlow v1.0
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center pointer-events-none p-6">
+          <div className="rounded-xl border border-dashed border-[#00d2d3] bg-[#161618] px-10 py-8 text-center">
+            <div className="text-sm font-bold text-[#00d2d3]">
+              Solte aqui para importar no OpenFlow 1.0
             </div>
-            <p className="text-xs text-zinc-300 mt-1">
-              Suporta MP4, MOV, WebM, MP3, WAV, PNG, JPG, GIF
+            <p className="text-xs text-zinc-400 mt-1">
+              MP4 · MOV · WebM · MP3 · WAV · PNG · JPG
             </p>
           </div>
         </div>
@@ -1495,17 +1502,17 @@ export function App() {
           onGenerateAutoCaptions={handleGenerateAutoCaptions}
           selectedClip={selectedClip}
           onUpdateClipAnimation={handleUpdateClipAnimation}
-          currentTime={currentTime}
+          getCurrentTime={getCurrentTime}
         />
 
         {/* Drag Handle to Resize Media Library Width */}
         <div
           onMouseDown={() => setResizingPanel('media')}
-          title="Arraste para aumentar ou diminuir a área de arquivos importados"
-          className={`w-1.5 shrink-0 cursor-col-resize transition ${
+          title="Arraste para ajustar largura da biblioteca"
+          className={`w-1 shrink-0 cursor-col-resize transition ${
             resizingPanel === 'media'
-              ? 'bg-cyan-400'
-              : 'bg-transparent hover:bg-cyan-400/50'
+              ? 'bg-[#00d2d3]'
+              : 'bg-transparent hover:bg-[#00d2d3]/50'
           }`}
         />
 
@@ -1544,11 +1551,11 @@ export function App() {
       {/* Drag Handle to Resize Timeline Height */}
       <div
         onMouseDown={() => setResizingPanel('timeline')}
-        title="Arraste para aumentar ou diminuir a altura da Timeline"
-        className={`h-1.5 shrink-0 cursor-row-resize transition ${
+        title="Arraste para ajustar altura da Timeline"
+        className={`h-1 shrink-0 cursor-row-resize transition ${
           resizingPanel === 'timeline'
-            ? 'bg-cyan-400'
-            : 'bg-transparent hover:bg-cyan-400/50'
+            ? 'bg-[#00d2d3]'
+            : 'bg-transparent hover:bg-[#00d2d3]/50'
         }`}
       />
 

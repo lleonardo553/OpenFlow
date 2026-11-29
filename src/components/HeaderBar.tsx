@@ -1,10 +1,10 @@
 import React from 'react';
 import {
   Download,
-  FilePlus2,
+  FolderPlus,
   Gauge,
+  HelpCircle,
   Keyboard,
-  MonitorPlay,
   Redo2,
   Search,
   Settings,
@@ -12,14 +12,19 @@ import {
   Undo2,
   Zap,
 } from 'lucide-react';
-import { PerformanceMode, ProjectSettings } from '../types/editor';
-import { APP_VERSION, MAX_LAYERS } from '../utils/constants';
+import {
+  HardwareDiagnostics,
+  PerformanceMode,
+  ProjectSettings,
+} from '../types/editor';
+import { APP_VERSION, MAX_LAYERS, RESOLUTION_PRESETS } from '../utils/constants';
 
 interface HeaderBarProps {
   projectSettings: ProjectSettings;
   onUpdateProjectName: (name: string) => void;
   performanceMode: PerformanceMode;
   onChangePerformanceMode: (mode: PerformanceMode) => void;
+  diagnostics?: HardwareDiagnostics | null;
   onOpenDiagnostics: () => void;
   onOpenProjectHub: () => void;
   onOpenShortcuts: () => void;
@@ -33,11 +38,12 @@ interface HeaderBarProps {
   trackCount: number;
 }
 
-export const HeaderBar: React.FC<HeaderBarProps> = ({
+export const HeaderBar: React.FC<HeaderBarProps> = React.memo(({
   projectSettings,
   onUpdateProjectName,
   performanceMode,
   onChangePerformanceMode,
+  diagnostics = null,
   onOpenDiagnostics,
   onOpenProjectHub,
   onOpenShortcuts,
@@ -50,36 +56,35 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onRedo,
   trackCount,
 }) => {
+  const resMeta = RESOLUTION_PRESETS.find((r) => r.id === projectSettings.resolution);
+
   return (
-    <header className="h-12 shrink-0 bg-[#101219] border-b border-white/8 px-3 flex items-center justify-between gap-2">
-      {/* Left: Logo + New/Templates + Project Name + Undo/Redo */}
+    <header className="h-11 shrink-0 bg-[#141416] border-b border-white/[0.07] px-3 flex items-center justify-between gap-2 select-none">
+      {/* Left: Minimalist Brand + Project + New/Templates */}
       <div className="flex items-center gap-2 min-w-0">
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center shadow shadow-cyan-500/25">
-            <Sparkles className="w-4 h-4 text-white" />
+        <div className="flex items-center gap-2 shrink-0 pr-1">
+          <div className="w-6 h-6 rounded-md bg-[#00d2d3] flex items-center justify-center font-black text-[11px] text-black">
+            OF
           </div>
-          <div className="leading-none">
-            <div className="flex items-center gap-1.5">
-              <span className="font-extrabold text-sm tracking-tight text-white">
-                OpenFlow
-              </span>
-              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                v{APP_VERSION}
-              </span>
-            </div>
-            <span className="text-[10px] text-zinc-500 hidden sm:inline">
-              PC Video Studio
+          <div className="flex items-center gap-1.5">
+            <span className="text-[13px] font-bold tracking-tight text-zinc-100">
+              OpenFlow
+            </span>
+            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/[0.07] text-zinc-400">
+              {APP_VERSION}
             </span>
           </div>
         </div>
 
+        <div className="h-4 w-px bg-white/[0.08] shrink-0" />
+
         <button
           type="button"
           onClick={onOpenProjectHub}
-          title="Criar Novo Projeto ou escolher Template (Ctrl+N)"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-indigo-200 text-[11px] font-bold transition shrink-0 cursor-pointer"
+          title="Criar Novo Projeto ou Abrir Templates (Ctrl+N)"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#222226] hover:bg-[#2c2c31] border border-white/[0.07] text-[11px] font-medium text-zinc-200 transition shrink-0 cursor-pointer"
         >
-          <FilePlus2 className="w-3.5 h-3.5" />
+          <FolderPlus className="w-3.5 h-3.5 text-[#00d2d3]" />
           <span className="hidden sm:inline">Novo / Templates</span>
         </button>
 
@@ -87,70 +92,74 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           type="text"
           value={projectSettings.name}
           onChange={(e) => onUpdateProjectName(e.target.value)}
-          className="bg-transparent hover:bg-white/5 focus:bg-[#181b26] border border-transparent focus:border-cyan-500/50 rounded-md px-2 py-1 text-xs font-medium text-zinc-200 outline-none w-32 sm:w-44 truncate transition"
-          title="Clique para renomear o projeto"
+          aria-label="Nome do projeto"
+          className="bg-transparent hover:bg-white/[0.04] focus:bg-[#1e1e22] border border-transparent focus:border-white/15 rounded-md px-2 py-1 text-xs font-medium text-zinc-200 w-32 sm:w-44 truncate outline-none transition"
         />
 
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 ml-0.5">
           <button
             type="button"
-            onClick={onUndo}
             disabled={!canUndo}
+            onClick={onUndo}
             title="Desfazer (Ctrl+Z)"
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/8 disabled:opacity-30 disabled:pointer-events-none transition"
+            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.07] disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={onRedo}
             disabled={!canRedo}
-            title="Refazer (Ctrl+Shift+Z ou Ctrl+Y)"
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/8 disabled:opacity-30 disabled:pointer-events-none transition"
+            onClick={onRedo}
+            title="Refazer (Ctrl+Y)"
+            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.07] disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Center: Global Search Trigger */}
-      <button
-        type="button"
-        onClick={onOpenSearch}
-        className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#171a24] hover:bg-[#1e2230] border border-white/8 text-xs text-zinc-400 hover:text-zinc-200 transition w-56 justify-between cursor-pointer"
-        title="Localizar arquivos, camadas e clipes (Ctrl+K)"
-      >
-        <span className="flex items-center gap-2 truncate">
-          <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          Localizar arquivos e camadas...
-        </span>
-        <kbd className="px-1.5 py-0.5 text-[10px] rounded bg-white/8 text-zinc-400 font-mono">
-          Ctrl+K
-        </kbd>
-      </button>
-
-      {/* Right: Shortcuts + Mode Toggle + Project Specs + Export */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Center: Compact Specs + Minimalist Performance Toggle */}
+      <div className="hidden lg:flex items-center gap-2">
         <button
           type="button"
-          onClick={onOpenShortcuts}
-          title="Atalhos do CapCut PC (Tecla ?)"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171a24] hover:bg-[#1e2230] border border-white/10 text-[11px] font-semibold text-zinc-300 hover:text-white transition cursor-pointer"
+          onClick={onOpenProjectSettings}
+          title="Configurações do projeto (Resolução 140p–4K, até 120 FPS)"
+          className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] text-[11px] text-zinc-300 transition cursor-pointer"
         >
-          <Keyboard className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="hidden md:inline">Atalhos</span>
+          <span className="font-semibold text-zinc-100">{resMeta?.shortLabel || '1080p'}</span>
+          <span className="text-zinc-600">·</span>
+          <span>{projectSettings.fps} FPS</span>
+          <span className="text-zinc-600">·</span>
+          <span>{projectSettings.aspectRatio}</span>
+          <span className="text-zinc-600">·</span>
+          <span className="text-zinc-400">
+            {trackCount}/{MAX_LAYERS}
+          </span>
         </button>
 
-        {/* Performance vs Normal Toggle */}
-        <div className="flex items-center bg-[#171a24] border border-white/10 rounded-lg p-0.5">
+        {/* Minimalist Segmented Control: Normal vs Desempenho */}
+        <div className="flex items-center bg-[#1c1c20] border border-white/[0.07] rounded-md p-0.5">
+          <button
+            type="button"
+            onClick={() => onChangePerformanceMode('normal')}
+            title="Modo Normal (padrão de fábrica)"
+            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition cursor-pointer ${
+              performanceMode === 'normal'
+                ? 'bg-[#2e2e34] text-white'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <Sparkles className="w-3 h-3" />
+            Normal
+          </button>
           <button
             type="button"
             onClick={() => onChangePerformanceMode('performance')}
-            title="Modo Desempenho: reduz qualidade da visualização durante a edição (não afeta o vídeo exportado)"
-            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+            title="Modo Desempenho (reduz prévia na edição sem afetar a exportação)"
+            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition cursor-pointer ${
               performanceMode === 'performance'
-                ? 'bg-amber-400 text-black shadow'
-                : 'text-zinc-400 hover:text-white'
+                ? 'bg-[#00d2d3]/20 text-[#00d2d3]'
+                : 'text-zinc-500 hover:text-zinc-300'
             }`}
           >
             <Zap className="w-3 h-3" />
@@ -158,52 +167,66 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onChangePerformanceMode('normal')}
-            title="Modo Normal: configuração padrão de fábrica com qualidade nativa"
-            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-              performanceMode === 'normal'
-                ? 'bg-cyan-400 text-black shadow'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <MonitorPlay className="w-3 h-3" />
-            Normal
-          </button>
-          <button
-            type="button"
             onClick={onOpenDiagnostics}
-            title="Verificar hardware do PC novamente"
-            className="p-1 ml-0.5 rounded-md text-zinc-400 hover:text-cyan-300 hover:bg-white/8 transition cursor-pointer"
+            title={
+              diagnostics
+                ? `Diagnóstico de Hardware (${diagnostics.score}/100)`
+                : 'Verificação automática de hardware'
+            }
+            className="px-1.5 py-0.5 text-zinc-500 hover:text-zinc-200 transition cursor-pointer"
           >
-            <Gauge className="w-3.5 h-3.5" />
+            <Gauge className="w-3 h-3" />
           </button>
         </div>
+      </div>
 
-        {/* Project Resolution & FPS Button */}
+      {/* Right: Search, Shortcuts, Settings, Single CapCut Cyan Export Button */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          title="Localizar arquivos e camadas (Ctrl+K)"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] text-[11px] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
+        >
+          <Search className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Localizar</span>
+          <kbd className="hidden xl:inline text-[9px] px-1 py-0.5 rounded bg-black/40 text-zinc-500">
+            Ctrl+K
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          title="Atalhos de Teclado estilo CapCut (? ou F1)"
+          className="p-1.5 rounded-md bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
+        >
+          <Keyboard className="w-3.5 h-3.5" />
+        </button>
+
         <button
           type="button"
           onClick={onOpenProjectSettings}
-          className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171a24] hover:bg-[#1e2230] border border-white/10 text-[11px] text-zinc-300 transition cursor-pointer"
-          title="Configurações do projeto (140p até 4K, até 120 FPS)"
+          title="Configurações do Projeto"
+          className="p-1.5 rounded-md bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
         >
-          <Settings className="w-3.5 h-3.5 text-zinc-400" />
-          <span className="font-semibold text-white">
-            {projectSettings.resolution === '2160p' ? '4K' : projectSettings.resolution}
-          </span>
-          <span className="text-zinc-500">·</span>
-          <span>{projectSettings.fps} FPS</span>
-          <span className="text-zinc-500">·</span>
-          <span className="text-cyan-300">
-            {trackCount}/{MAX_LAYERS}
-          </span>
+          <Settings className="w-3.5 h-3.5" />
         </button>
 
-        {/* Export Button */}
+        <button
+          type="button"
+          onClick={onOpenDiagnostics}
+          title="Modo Desempenho & Diagnóstico"
+          className="lg:hidden p-1.5 rounded-md bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
+        >
+          <HelpCircle className="w-3.5 h-3.5" />
+        </button>
+
         <button
           type="button"
           onClick={onOpenExport}
           title="Exportar Vídeo (Ctrl+E)"
-          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-cyan-500 hover:from-cyan-300 hover:to-cyan-400 text-black font-bold text-xs shadow-md shadow-cyan-500/20 transition cursor-pointer"
+          className="flex items-center gap-1.5 px-3.5 py-1 rounded-md bg-[#00d2d3] hover:bg-[#19e3e4] text-black font-bold text-xs transition cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
           Exportar
@@ -211,4 +234,4 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       </div>
     </header>
   );
-};
+});
