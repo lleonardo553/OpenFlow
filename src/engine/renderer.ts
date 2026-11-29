@@ -383,14 +383,25 @@ export function renderFrameToCanvas(params: {
         const boxW = maxLineW + padX * 2;
         const boxH = totalH + padY * 2;
 
-        // Background pill/box
+        // Background pill/box (safe rounded rect path for universal browser compatibility)
         if (ts.backgroundOpacity > 0) {
           ctx.save();
           ctx.globalAlpha = evalTr.opacity * (ts.backgroundOpacity / 100);
           ctx.fillStyle = ts.backgroundColor || '#000000';
-          const rad = Math.min(boxH / 2, ts.borderRadius * scaleRatio);
+          const rad = Math.max(0, Math.min(boxW / 2, boxH / 2, ts.borderRadius * scaleRatio));
+          const bx = -boxW / 2;
+          const by = -boxH / 2;
           ctx.beginPath();
-          ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, rad);
+          ctx.moveTo(bx + rad, by);
+          ctx.lineTo(bx + boxW - rad, by);
+          ctx.quadraticCurveTo(bx + boxW, by, bx + boxW, by + rad);
+          ctx.lineTo(bx + boxW, by + boxH - rad);
+          ctx.quadraticCurveTo(bx + boxW, by + boxH, bx + boxW - rad, by + boxH);
+          ctx.lineTo(bx + rad, by + boxH);
+          ctx.quadraticCurveTo(bx, by + boxH, bx, by + boxH - rad);
+          ctx.lineTo(bx, by + rad);
+          ctx.quadraticCurveTo(bx, by, bx + rad, by);
+          ctx.closePath();
           ctx.fill();
           ctx.restore();
         }

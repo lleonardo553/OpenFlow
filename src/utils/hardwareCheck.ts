@@ -68,37 +68,41 @@ function detectGpuRenderer(): string {
  * to measure the PC's actual video editing preview throughput.
  */
 function runCanvasBenchmark(): number {
-  const canvas = document.createElement('canvas');
-  canvas.width = 960;
-  canvas.height = 540;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return 120;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 960;
+    canvas.height = 540;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 120;
 
-  const start = performance.now();
-  // Simulate multi-layer compositing + pixel pass
-  for (let i = 0; i < 12; i++) {
-    const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-    grad.addColorStop(0, `hsl(${(i * 30) % 360}, 70%, 40%)`);
-    grad.addColorStop(1, '#111827');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.save();
-    ctx.globalAlpha = 0.7;
-    ctx.translate(480, 270);
-    ctx.rotate(i * 0.2);
-    ctx.fillStyle = '#00e5ff';
-    ctx.fillRect(-180, -100, 360, 200);
-    ctx.restore();
-  }
-  // One pixel buffer read (similar to chroma key frame cost)
-  const img = ctx.getImageData(0, 0, 320, 180);
-  const d = img.data;
-  for (let p = 0; p < d.length; p += 4) {
-    d[p] = (d[p] + 10) & 255;
-  }
-  ctx.putImageData(img, 0, 0);
+    const start = performance.now();
+    // Simulate multi-layer compositing + pixel pass
+    for (let i = 0; i < 12; i++) {
+      const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+      grad.addColorStop(0, `hsl(${(i * 30) % 360}, 70%, 40%)`);
+      grad.addColorStop(1, '#111827');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.globalAlpha = 0.7;
+      ctx.translate(480, 270);
+      ctx.rotate(i * 0.2);
+      ctx.fillStyle = '#00e5ff';
+      ctx.fillRect(-180, -100, 360, 200);
+      ctx.restore();
+    }
+    // One pixel buffer read (similar to chroma key frame cost)
+    const img = ctx.getImageData(0, 0, 320, 180);
+    const d = img.data;
+    for (let p = 0; p < d.length; p += 4) {
+      d[p] = (d[p] + 10) & 255;
+    }
+    ctx.putImageData(img, 0, 0);
 
-  return Math.max(1, Math.round(performance.now() - start));
+    return Math.max(1, Math.round(performance.now() - start));
+  } catch {
+    return 80;
+  }
 }
 
 export async function runHardwareDiagnostics(): Promise<HardwareDiagnostics> {

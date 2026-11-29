@@ -435,10 +435,24 @@ export function createDemoVisualAssets(): MediaAsset[] {
     cCtx.closePath();
     cCtx.fill();
 
-    // Label banner
+    // Label banner (safe rounded rect compatible with all browsers)
     cCtx.fillStyle = '#f43f5e';
     cCtx.beginPath();
-    cCtx.roundRect(-145, 115, 290, 56, 28);
+    const rx = -145;
+    const ry = 115;
+    const rw = 290;
+    const rh = 56;
+    const rr = 28;
+    cCtx.moveTo(rx + rr, ry);
+    cCtx.lineTo(rx + rw - rr, ry);
+    cCtx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rr);
+    cCtx.lineTo(rx + rw, ry + rh - rr);
+    cCtx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rr, ry + rh);
+    cCtx.lineTo(rx + rr, ry + rh);
+    cCtx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rr);
+    cCtx.lineTo(rx, ry + rr);
+    cCtx.quadraticCurveTo(rx, ry, rx + rr, ry);
+    cCtx.closePath();
     cCtx.fill();
 
     cCtx.fillStyle = '#ffffff';
