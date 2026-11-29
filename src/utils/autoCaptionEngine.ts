@@ -10,390 +10,644 @@ export interface TranscriptionProgress {
   message: string;
 }
 
-export interface LivePlaybackTranscriptionHandle {
-  stop: () => void;
-}
+const WHISPER_LANG_MAP: Record<string, string | undefined> = {
+  'pt-BR': 'portuguese',
+  'en-US': 'english',
+  'es-ES': 'spanish',
+  'fr-FR': 'french',
+  'de-DE': 'german',
+  'it-IT': 'italian',
+  'ja-JP': 'japanese',
+  auto: undefined,
+};
 
-interface BrowserSpeechRecognition {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: (ev: {
-    resultIndex: number;
-    results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-  }) => void;
-  onerror: (ev: { error?: string }) => void;
-  onend: () => void;
-  start: () => void;
-  stop: () => void;
-}
+const ISO_LANG_MAP: Record<string, string | undefined> = {
+  'pt-BR': 'pt',
+  'en-US': 'en',
+  'es-ES': 'es',
+  'fr-FR': 'fr',
+  'de-DE': 'de',
+  'it-IT': 'it',
+  'ja-JP': 'ja',
+  auto: undefined,
+};
 
-function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
-  const win = window as unknown as {
-    SpeechRecognition?: new () => BrowserSpeechRecognition;
-    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-  };
-  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
-}
+type AsrChunk = {
+  text?: string;
+  timestamp?: [number | null, number | null];
+};
 
-/**
- * FAST & INSTANT (0 MB download):
- * Plays the selected video/audio clip while transcribing its spoken words in real time
- * using the browser's built-in SpeechRecognition, stamping exact timeline timestamps!
- */
-export function startLivePlaybackTranscription(params: {
-  url: string;
-  mediaType: 'video' | 'audio';
-  languageCode: string;
-  trimStart: number;
-  clipDuration: number;
-  timelineOffset: number;
-  onSegment: (seg: GeneratedCaptionSegment) => void;
-  onInterim?: (text: string) => void;
-  onProgress: (p: TranscriptionProgress) => void;
-  onComplete: (count: number) => void;
-  onError: (msg: string) => void;
-}): LivePlaybackTranscriptionHandle | null {
-  const SpeechCtor = getSpeechRecognitionCtor();
-  if (!SpeechCtor) {
-    params.onError(
-      'Transcrição em tempo real requer Chrome ou Edge. Use "Gerar Legendas Rápidas pelo Áudio" ou "Importar .SRT".'
-    );
-    return null;
-  }
+type AsrOutput = {
+  text?: string;
+  chunks?: AsrChunk[];
+};
 
-  let stopped = false;
-  let capturedCount = 0;
-  let phraseStartMediaTime = params.trimStart;
-  const endMediaTime = params.trimStart + Math.max(0.5, params.clipDuration);
+const SAMPLE_RATE_16K = 16000;
+const CHUNK_WINDOW_SEC = 24; // Native <=30s Whisper window: faster, lower RAM, streams live results!
+const MAX_LOCAL_WHISPER_DURATION_SEC = 600; // Up to 10 min per pass
 
-  const media =
-    params.mediaType === 'video'
-      ? document.createElement('video')
-      : document.createElement('audio');
-  media.src = params.url;
-  media.preload = 'auto';
-  media.volume = 1;
-  media.muted = false;
+// Dedicated off-main-thread Web Worker running @xenova/transformers@2.17.2 + Xenova/whisper-tiny (quantized)
+// Configured with single-threaded SIMD WASM + explicit CDN wasmPaths + safe CacheStorage probe
+// so the UI NEVER freezes and works on GitHub Pages, HTTPS, and without COOP/COEP headers!
+const WHISPER_WORKER_SOURCE = `
+let pipelinePromise = null;
 
-  const rec = new SpeechCtor();
-  rec.lang = params.languageCode === 'auto' ? 'pt-BR' : params.languageCode;
-  rec.continuous = true;
-  rec.interimResults = true;
-
-  let progressTimer: ReturnType<typeof setInterval> | null = null;
-
-  const finish = (errorMsg?: string) => {
-    if (stopped) return;
-    stopped = true;
-    if (progressTimer) {
-      clearInterval(progressTimer);
-      progressTimer = null;
-    }
-    try {
-      rec.onend = () => {};
-      rec.onerror = () => {};
-      rec.stop();
-    } catch {
-      // ignore
-    }
-    try {
-      media.pause();
-      media.removeAttribute('src');
-      media.load();
-    } catch {
-      // ignore
-    }
-    if (errorMsg) {
-      params.onError(errorMsg);
-    } else {
-      params.onComplete(capturedCount);
-    }
-  };
-
-  rec.onresult = (ev) => {
-    if (stopped) return;
-    const nowMedia = media.currentTime || params.trimStart;
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const res = ev.results[i];
-      const text = (res[0]?.transcript || '').trim();
-      if (!text) continue;
-
-      if (res.isFinal) {
-        const relStart = Math.max(0, phraseStartMediaTime - params.trimStart);
-        const relEnd = Math.max(relStart + 0.8, nowMedia - params.trimStart);
-        const dur = Math.min(4.5, Math.max(1.0, relEnd - relStart));
-        const segStart = Math.max(0, params.timelineOffset + Math.max(0, relEnd - dur));
-        params.onSegment({
-          start: Number(segStart.toFixed(2)),
-          duration: Number(dur.toFixed(2)),
-          text,
-        });
-        capturedCount++;
-        phraseStartMediaTime = nowMedia;
-        params.onInterim?.('');
-      } else {
-        params.onInterim?.(text);
-      }
-    }
-  };
-
-  rec.onerror = (ev) => {
-    if (stopped) return;
-    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-      finish('Permissão de áudio/microfone negada pelo navegador. Ative o microfone ou use "Sincronizar Rápido".');
-    } else if (ev.error === 'network') {
-      finish('Sem conexão para o serviço de voz do navegador. Use "Sincronizar Rápido (Offline)".');
-    } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
-      finish(`Erro no reconhecimento de voz: ${ev.error || 'desconhecido'}.`);
-    }
-  };
-
-  rec.onend = () => {
-    // Keep listening until the clip finishes playing
-    if (!stopped && !media.ended && media.currentTime < endMediaTime - 0.15) {
-      try {
-        rec.start();
-      } catch {
-        // ignore restart race
-      }
-    }
-  };
-
-  media.onended = () => finish();
-  media.onerror = () => finish('Não foi possível reproduzir este arquivo de vídeo/áudio.');
-
-  const startPlayback = () => {
-    if (stopped) return;
-    try {
-      media.currentTime = params.trimStart;
-      phraseStartMediaTime = params.trimStart;
-    } catch {
-      // ignore
-    }
-    try {
-      rec.start();
-    } catch {
-      // ignore
-    }
-    media.play().catch(() => {
-      finish('O navegador bloqueou a reprodução automática. Clique novamente para iniciar.');
-    });
-
-    params.onProgress({
-      stage: 'transcribing',
-      percent: 5,
-      message: 'Reproduzindo e transcrevendo áudio em tempo real...',
-    });
-
-    progressTimer = setInterval(() => {
-      if (stopped) return;
-      const elapsed = Math.max(0, media.currentTime - params.trimStart);
-      const pct = Math.min(99, Math.round((elapsed / Math.max(0.5, params.clipDuration)) * 100));
-      params.onProgress({
-        stage: 'transcribing',
-        percent: pct,
-        message: `Transcrevendo em tempo real (${elapsed.toFixed(1)}s / ${params.clipDuration.toFixed(
-          1
-        )}s) · ${capturedCount} legenda(s)...`,
-      });
-      if (media.currentTime >= endMediaTime) {
-        finish();
-      }
-    }, 250);
-  };
-
-  if (media.readyState >= 1) {
-    startPlayback();
-  } else {
-    media.onloadedmetadata = startPlayback;
-  }
-
-  return {
-    stop: () => finish(),
-  };
-}
-
-/**
- * FAST, 100% RELIABLE, ZERO-FREEZE Offline Audio Speech Segmenter (< 1s!).
- * Safely inspects audio energy when file <= 30 MB, and falls back gracefully without
- * ever throwing or freezing on large/exotic video containers!
- */
-export async function generateFastAudioAlignedCaptions(params: {
-  url: string;
-  trimStart?: number;
-  clipDuration: number;
-  timelineOffset?: number;
-  scriptLines?: string[];
-  onProgress?: (p: TranscriptionProgress) => void;
-}): Promise<{ segments: GeneratedCaptionSegment[]; usedRealVad: boolean }> {
-  const {
-    url,
-    trimStart = 0,
-    clipDuration,
-    timelineOffset = 0,
-    scriptLines = [],
-    onProgress,
-  } = params;
-
-  const safeDur = Math.max(1, clipDuration || 10);
-  const cleanedLines = scriptLines.map((l) => l.trim()).filter(Boolean);
-
-  onProgress?.({
-    stage: 'decoding',
-    percent: 25,
-    message: 'Analisando ritmo e trechos de voz do áudio...',
-  });
-
-  let intervals: { start: number; end: number }[] = [];
-  let usedRealVad = false;
-
-  // Attempt fast AudioContext VAD only on moderately sized files (<= 30 MB) with strict 4s timeout
+async function canUseCacheStorage() {
   try {
-    const resp = await fetch(url);
-    if (resp.ok) {
-      const blob = await resp.blob();
-      if (blob.size <= 30 * 1024 * 1024) {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx) {
-          const arrBuf = await blob.arrayBuffer();
-          const ctx = new AudioCtx();
-          const decoded = await Promise.race<AudioBuffer | null>([
-            ctx.decodeAudioData(arrBuf).catch(() => null),
-            new Promise<null>((r) => setTimeout(() => r(null), 4000)),
-          ]);
-          await ctx.close().catch(() => {});
+    if (typeof caches === 'undefined') return false;
+    await caches.open('openflow-whisper-v1');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-          if (decoded && decoded.duration > 0.2) {
-            const chan = decoded.getChannelData(0);
-            const sr = decoded.sampleRate;
-            const startSec = Math.max(0, Math.min(trimStart, decoded.duration - 0.2));
-            const durSec = Math.min(safeDur, decoded.duration - startSec);
-            const frameSec = 0.12;
-            const frameCount = Math.max(1, Math.floor(durSec / frameSec));
-            const rms: number[] = new Array(frameCount);
-            let maxRms = 0;
+async function importTransformers() {
+  const urls = [
+    'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js',
+    'https://unpkg.com/@xenova/transformers@2.17.2/dist/transformers.min.js'
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const mod = await import(url);
+      const baseDist = url.slice(0, url.lastIndexOf('/') + 1);
+      return { mod, baseDist };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('Não foi possível carregar a biblioteca Whisper IA da internet.');
+}
 
-            for (let f = 0; f < frameCount; f++) {
-              const sIdx = Math.floor((startSec + f * frameSec) * sr);
-              const eIdx = Math.min(chan.length, Math.floor((startSec + (f + 1) * frameSec) * sr));
-              const step = Math.max(1, Math.floor((eIdx - sIdx) / 64));
-              let sumSq = 0;
-              let count = 0;
-              for (let j = sIdx; j < eIdx; j += step) {
-                const v = chan[j];
-                sumSq += v * v;
-                count++;
-              }
-              const val = count > 0 ? Math.sqrt(sumSq / count) : 0;
-              rms[f] = val;
-              if (val > maxRms) maxRms = val;
-            }
+async function getPipeline() {
+  if (!pipelinePromise) {
+    pipelinePromise = (async () => {
+      self.postMessage({
+        type: 'progress',
+        stage: 'loading-model',
+        percent: 15,
+        message: 'Carregando modelo Whisper IA (apenas na 1ª vez)...'
+      });
 
-            if (maxRms >= 0.005) {
-              usedRealVad = true;
-              const threshold = Math.max(0.015, maxRms * 0.17);
-              let active = false;
-              let segStart = 0;
-              let silentFrames = 0;
-              for (let f = 0; f < frameCount; f++) {
-                if (rms[f] >= threshold) {
-                  if (!active) {
-                    active = true;
-                    segStart = f * frameSec;
-                  }
-                  silentFrames = 0;
-                } else if (active) {
-                  silentFrames++;
-                  if (silentFrames >= 3 || f === frameCount - 1) {
-                    const end = (f - silentFrames + 1) * frameSec;
-                    if (end - segStart >= 0.45) {
-                      intervals.push({ start: segStart, end });
-                    }
-                    active = false;
-                    silentFrames = 0;
-                  }
-                }
-              }
-              if (active) intervals.push({ start: segStart, end: durSec });
+      const { mod, baseDist } = await importTransformers();
+      const cacheOk = await canUseCacheStorage();
+
+      if (mod.env) {
+        mod.env.allowLocalModels = false;
+        mod.env.useBrowserCache = cacheOk;
+        if (mod.env.backends && mod.env.backends.onnx && mod.env.backends.onnx.wasm) {
+          mod.env.backends.onnx.wasm.numThreads = 1;
+          mod.env.backends.onnx.wasm.proxy = false;
+          mod.env.backends.onnx.wasm.wasmPaths = baseDist;
+        }
+      }
+
+      const asr = await mod.pipeline(
+        'automatic-speech-recognition',
+        'Xenova/whisper-tiny',
+        {
+          quantized: true,
+          progress_callback: (info) => {
+            if (info && typeof info.progress === 'number') {
+              const pct = Math.min(48, Math.round(16 + info.progress * 0.32));
+              self.postMessage({
+                type: 'progress',
+                stage: 'loading-model',
+                percent: pct,
+                message: 'Baixando IA Whisper (' + Math.round(info.progress) + '%)...'
+              });
             }
           }
         }
-      }
-    }
-  } catch {
-    // Graceful fallback below — never error out!
-  }
-
-  // Subdivide any long continuous speech burst into clean 2.8s subtitle chunks
-  const refined: { start: number; end: number }[] = [];
-  for (const iv of intervals) {
-    const len = iv.end - iv.start;
-    if (len <= 3.6) {
-      refined.push(iv);
-    } else {
-      const parts = Math.ceil(len / 2.8);
-      const step = len / parts;
-      for (let p = 0; p < parts; p++) {
-        refined.push({ start: iv.start + p * step, end: iv.start + (p + 1) * step });
-      }
-    }
-  }
-
-  // Fallback rhythmic timeline segmentation if video > 30 MB or silent/unparseable container
-  if (refined.length === 0) {
-    const count =
-      cleanedLines.length > 0
-        ? cleanedLines.length
-        : Math.max(1, Math.min(40, Math.round(safeDur / 2.8)));
-    const slot = safeDur / count;
-    for (let i = 0; i < count; i++) {
-      refined.push({
-        start: i * slot,
-        end: Math.min(safeDur, (i + 1) * slot - 0.08),
-      });
-    }
-  }
-
-  const segments: GeneratedCaptionSegment[] = [];
-  if (cleanedLines.length > 0) {
-    for (let i = 0; i < cleanedLines.length; i++) {
-      const iv = refined[i];
-      if (iv) {
-        segments.push({
-          start: Number((timelineOffset + iv.start).toFixed(2)),
-          duration: Number(Math.max(0.8, iv.end - iv.start).toFixed(2)),
-          text: cleanedLines[i],
-        });
-      } else {
-        const prev = segments[segments.length - 1];
-        const nextStart = prev ? prev.start + prev.duration + 0.1 : timelineOffset;
-        segments.push({
-          start: Number(nextStart.toFixed(2)),
-          duration: 2.2,
-          text: cleanedLines[i],
-        });
-      }
-    }
-  } else {
-    refined.forEach((iv, idx) => {
-      segments.push({
-        start: Number((timelineOffset + iv.start).toFixed(2)),
-        duration: Number(Math.max(0.8, iv.end - iv.start).toFixed(2)),
-        text: `Legenda ${idx + 1}`,
-      });
+      );
+      return asr;
+    })().catch((err) => {
+      pipelinePromise = null;
+      throw err;
     });
+  }
+  return pipelinePromise;
+}
+
+self.onmessage = async (event) => {
+  const { id, pcmBuffer, language } = event.data || {};
+  try {
+    const transcriber = await getPipeline();
+    const pcm = new Float32Array(pcmBuffer);
+    const options = {
+      task: 'transcribe',
+      return_timestamps: true
+    };
+    if (language) {
+      options.language = language;
+    }
+    const result = await transcriber(pcm, options);
+    self.postMessage({ type: 'result', id, result });
+  } catch (err) {
+    const msg =
+      err && typeof err === 'object' && 'message' in err && err.message
+        ? String(err.message)
+        : String(err || 'Erro desconhecido ao executar Whisper IA.');
+    self.postMessage({ type: 'error', id, message: msg });
+  }
+};
+`;
+
+let sharedWorker: Worker | null = null;
+let sharedWorkerUrl: string | null = null;
+let activeCancelFlag = false;
+let activeReject: ((err: Error) => void) | null = null;
+
+function getOrCreateWhisperWorker(): Worker {
+  if (sharedWorker) return sharedWorker;
+  const blob = new Blob([WHISPER_WORKER_SOURCE], { type: 'text/javascript' });
+  sharedWorkerUrl = URL.createObjectURL(blob);
+  sharedWorker = new Worker(sharedWorkerUrl, { type: 'module' });
+  return sharedWorker;
+}
+
+export function cancelActiveTranscription() {
+  activeCancelFlag = true;
+  if (sharedWorker) {
+    sharedWorker.terminate();
+    sharedWorker = null;
+  }
+  if (sharedWorkerUrl) {
+    URL.revokeObjectURL(sharedWorkerUrl);
+    sharedWorkerUrl = null;
+  }
+  if (activeReject) {
+    const rej = activeReject;
+    activeReject = null;
+    rej(new Error('CANCELLED'));
+  }
+}
+
+/**
+ * Extracts 16kHz mono PCM directly from ANY selected video or audio file's internal audio track
+ * (no microphone required!). Includes safe resampling and size guards so the browser never freezes.
+ */
+export async function extractMono16kAudioFromUrl(
+  url: string,
+  trimStart = 0,
+  maxDuration?: number,
+  onProgress?: (p: TranscriptionProgress) => void
+): Promise<{ pcm: Float32Array; duration: number }> {
+  onProgress?.({
+    stage: 'decoding',
+    percent: 4,
+    message: 'Extraindo faixa de áudio da mídia selecionada...',
+  });
+
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error('Não foi possível acessar o arquivo de mídia selecionado.');
+  }
+  const blob = await resp.blob();
+  if (blob.size > 250 * 1024 * 1024) {
+    throw new Error(
+      'Arquivo maior que 250 MB. Recorte ou importe um trecho menor (ou o áudio MP3/WAV) para transcrever.'
+    );
+  }
+
+  const arrayBuffer = await blob.arrayBuffer();
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error('Web Audio API indisponível neste navegador.');
+  }
+
+  onProgress?.({
+    stage: 'decoding',
+    percent: 9,
+    message: 'Decodificando áudio interno do vídeo/arquivo...',
+  });
+
+  const audioCtx = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    decoded = await audioCtx.decodeAudioData(arrayBuffer);
+  } catch {
+    await audioCtx.close().catch(() => {});
+    throw new Error(
+      'Não foi possível decodificar a faixa de áudio deste vídeo (codec não suportado pelo navegador ou vídeo sem som). Tente converter o áudio para MP3/WAV.'
+    );
+  }
+  await audioCtx.close().catch(() => {});
+
+  const safeStart = Math.max(0, Math.min(trimStart, Math.max(0, decoded.duration - 0.1)));
+  const availableDur = Math.max(0.1, decoded.duration - safeStart);
+  const requestedDur =
+    maxDuration && maxDuration > 0 ? Math.min(availableDur, maxDuration) : availableDur;
+  const clipDur = Math.min(MAX_LOCAL_WHISPER_DURATION_SEC, requestedDur);
+
+  onProgress?.({
+    stage: 'decoding',
+    percent: 13,
+    message: 'Convertendo áudio para 16 kHz mono...',
+  });
+
+  const targetLength = Math.max(1600, Math.ceil(clipDur * SAMPLE_RATE_16K));
+  const OfflineCtx =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext })
+      .webkitOfflineAudioContext;
+
+  if (OfflineCtx) {
+    const offline = new OfflineCtx(1, targetLength, SAMPLE_RATE_16K);
+    const src = offline.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offline.destination);
+    src.start(0, safeStart, clipDur);
+    const rendered = await offline.startRendering();
+    return {
+      pcm: new Float32Array(rendered.getChannelData(0)),
+      duration: clipDur,
+    };
+  }
+
+  const mono = decoded.getChannelData(0);
+  const startSample = Math.floor(safeStart * decoded.sampleRate);
+  const endSample = Math.min(mono.length, Math.floor((safeStart + clipDur) * decoded.sampleRate));
+  const srcLen = Math.max(1, endSample - startSample);
+  const out = new Float32Array(targetLength);
+  const ratio = srcLen / targetLength;
+  for (let i = 0; i < targetLength; i++) {
+    const idx = startSample + Math.floor(i * ratio);
+    out[i] = mono[Math.min(mono.length - 1, idx)] || 0;
+  }
+  return { pcm: out, duration: clipDur };
+}
+
+/**
+ * Encodes 16kHz mono Float32 PCM into a lightweight WAV Blob (~1.9 MB per minute)
+ * for instant (<2s) Groq/OpenAI Whisper Cloud transcription.
+ */
+function encodeMono16kWav(pcm: Float32Array): Blob {
+  const numSamples = pcm.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, SAMPLE_RATE_16K, true);
+  view.setUint32(28, SAMPLE_RATE_16K * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, pcm[i]));
+    view.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+function splitLongCaption(
+  text: string,
+  start: number,
+  end: number
+): GeneratedCaptionSegment[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (/^[\[\(]?(blank_audio|silence|silêncio|música|music|applause|laughter)[\]\)]?$/i.test(clean)) {
+    return [];
+  }
+
+  const totalDur = Math.max(0.7, end - start);
+  const words = clean.split(' ');
+  if (words.length <= 8 || totalDur <= 3.4) {
+    return [
+      {
+        start: Number(start.toFixed(2)),
+        duration: Number(totalDur.toFixed(2)),
+        text: clean,
+      },
+    ];
+  }
+
+  const maxWords = 6;
+  const groups: string[] = [];
+  for (let i = 0; i < words.length; i += maxWords) {
+    groups.push(words.slice(i, i + maxWords).join(' '));
+  }
+  const totalChars = groups.reduce((acc, g) => acc + g.length, 0) || 1;
+  let cursor = start;
+  return groups.map((g, idx) => {
+    const share = (g.length / totalChars) * totalDur;
+    const dur = idx === groups.length - 1 ? Math.max(0.6, end - cursor) : Math.max(0.6, share);
+    const seg = {
+      start: Number(cursor.toFixed(2)),
+      duration: Number(dur.toFixed(2)),
+      text: g,
+    };
+    cursor += dur;
+    return seg;
+  });
+}
+
+function runWorkerOnChunk(
+  chunkPcm: Float32Array,
+  language: string | undefined,
+  onProgress?: (p: TranscriptionProgress) => void
+): Promise<AsrOutput> {
+  return new Promise((resolve, reject) => {
+    let worker: Worker;
+    try {
+      worker = getOrCreateWhisperWorker();
+    } catch (e) {
+      reject(
+        new Error(
+          `Web Worker bloqueado (${e instanceof Error ? e.message : 'erro'}). Use o Modo Turbo (API Groq grátis) ou Importar .SRT.`
+        )
+      );
+      return;
+    }
+
+    const reqId = Date.now() + Math.random();
+    activeReject = reject;
+
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+      activeReject = null;
+    };
+
+    worker.onmessage = (ev: MessageEvent) => {
+      const data = ev.data || {};
+      if (data.type === 'progress') {
+        onProgress?.({
+          stage: data.stage,
+          percent: data.percent,
+          message: data.message,
+        });
+      } else if (data.type === 'result' && data.id === reqId) {
+        cleanup();
+        resolve(data.result as AsrOutput);
+      } else if (data.type === 'error' && data.id === reqId) {
+        cleanup();
+        reject(new Error(data.message || 'Erro no motor Whisper IA.'));
+      }
+    };
+
+    worker.onerror = (ev: ErrorEvent) => {
+      cleanup();
+      if (sharedWorker) {
+        sharedWorker.terminate();
+        sharedWorker = null;
+      }
+      reject(
+        new Error(
+          `Falha ao iniciar Whisper IA no navegador${ev?.message ? ` (${ev.message})` : ''}. Verifique sua conexão com a internet ou use o Modo Turbo (Groq grátis).`
+        )
+      );
+    };
+
+    const copy = chunkPcm.slice();
+    worker.postMessage({ id: reqId, pcmBuffer: copy.buffer, language }, [copy.buffer]);
+  });
+}
+
+/**
+ * REAL IN-BROWSER DIRECT MEDIA TRANSCRIPTION (No Microphone! Off-Main-Thread Worker!)
+ * Processes the selected video/audio in 24-second chunks and STREAMS captions onto the timeline
+ * as each chunk finishes, so the user sees real transcribed text quickly and never freezes!
+ */
+export async function transcribeMediaDirectlyLocalAI(params: {
+  url: string;
+  languageCode: string;
+  trimStart?: number;
+  clipDuration?: number;
+  timelineOffset?: number;
+  onChunkSegments?: (segments: GeneratedCaptionSegment[]) => void;
+  onProgress?: (p: TranscriptionProgress) => void;
+}): Promise<GeneratedCaptionSegment[]> {
+  activeCancelFlag = false;
+  const {
+    url,
+    languageCode,
+    trimStart = 0,
+    clipDuration,
+    timelineOffset = 0,
+    onChunkSegments,
+    onProgress,
+  } = params;
+
+  const { pcm, duration } = await extractMono16kAudioFromUrl(
+    url,
+    trimStart,
+    clipDuration,
+    onProgress
+  );
+
+  // Check for silence
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i += 16) {
+    const v = Math.abs(pcm[i]);
+    if (v > peak) peak = v;
+  }
+  if (peak < 0.002) {
+    throw new Error('O áudio da mídia selecionada está mudo (sem som detectável).');
+  }
+
+  const whisperLang = WHISPER_LANG_MAP[languageCode];
+  const samplesPerWindow = CHUNK_WINDOW_SEC * SAMPLE_RATE_16K;
+  const totalChunks = Math.max(1, Math.ceil(pcm.length / samplesPerWindow));
+  const allSegments: GeneratedCaptionSegment[] = [];
+
+  for (let c = 0; c < totalChunks; c++) {
+    if (activeCancelFlag) break;
+
+    const startSample = c * samplesPerWindow;
+    const endSample = Math.min(pcm.length, startSample + samplesPerWindow);
+    const chunkPcm = pcm.subarray(startSample, endSample);
+    const chunkOffsetSec = startSample / SAMPLE_RATE_16K;
+    const chunkDurSec = chunkPcm.length / SAMPLE_RATE_16K;
+
+    // Skip silent chunk quickly
+    let chunkPeak = 0;
+    for (let i = 0; i < chunkPcm.length; i += 16) {
+      const v = Math.abs(chunkPcm[i]);
+      if (v > chunkPeak) chunkPeak = v;
+    }
+    if (chunkPeak < 0.003) continue;
+
+    const pctStart = 50 + Math.round((c / totalChunks) * 48);
+    onProgress?.({
+      stage: 'transcribing',
+      percent: pctStart,
+      message: `Transcrevendo áudio (${c + 1}/${totalChunks}) · ${chunkOffsetSec.toFixed(0)}s–${(
+        chunkOffsetSec + chunkDurSec
+      ).toFixed(0)}s...`,
+    });
+
+    let result: AsrOutput;
+    try {
+      result = await runWorkerOnChunk(chunkPcm, whisperLang, onProgress);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'CANCELLED') {
+        break;
+      }
+      throw err;
+    }
+
+    const chunkSegs: GeneratedCaptionSegment[] = [];
+    if (Array.isArray(result.chunks) && result.chunks.length > 0) {
+      for (let i = 0; i < result.chunks.length; i++) {
+        const ch = result.chunks[i];
+        const txt = (ch.text || '').trim();
+        if (!txt) continue;
+        const sRel = ch.timestamp && typeof ch.timestamp[0] === 'number' ? ch.timestamp[0] : 0;
+        const nextStart =
+          result.chunks[i + 1]?.timestamp &&
+          typeof result.chunks[i + 1].timestamp?.[0] === 'number'
+            ? (result.chunks[i + 1].timestamp![0] as number)
+            : chunkDurSec;
+        const eRel =
+          ch.timestamp && typeof ch.timestamp[1] === 'number'
+            ? ch.timestamp[1]
+            : Math.min(chunkDurSec, Math.max(sRel + 1.2, nextStart));
+
+        const absStart = timelineOffset + chunkOffsetSec + Math.max(0, sRel);
+        const absEnd = timelineOffset + chunkOffsetSec + Math.max(sRel + 0.7, Math.min(chunkDurSec, eRel));
+        chunkSegs.push(...splitLongCaption(txt, absStart, absEnd));
+      }
+    } else if (result.text && result.text.trim()) {
+      chunkSegs.push(
+        ...splitLongCaption(
+          result.text.trim(),
+          timelineOffset + chunkOffsetSec,
+          timelineOffset + chunkOffsetSec + chunkDurSec
+        )
+      );
+    }
+
+    if (chunkSegs.length > 0) {
+      allSegments.push(...chunkSegs);
+      // Stream immediately onto timeline so user sees captions appear chunk by chunk!
+      onChunkSegments?.(chunkSegs);
+    }
   }
 
   onProgress?.({
     stage: 'done',
     percent: 100,
-    message: `${segments.length} legenda(s) sincronizada(s)!`,
+    message: `Transcrição concluída (${allSegments.length} legendas).`,
   });
 
-  return { segments, usedRealVad };
+  return allSegments;
+}
+
+/**
+ * ULTRA-FAST (< 2 SECONDS!) Cloud Whisper Transcription via Groq (Free Tier) or OpenAI API.
+ * Extracts compact 16kHz mono WAV directly from the selected video/audio (~1.9 MB/min)
+ * and receives exact timestamped Portuguese/English/Spanish subtitles!
+ */
+export async function transcribeMediaViaCloudWhisper(params: {
+  url: string;
+  languageCode: string;
+  provider: 'groq' | 'openai';
+  apiKey: string;
+  trimStart?: number;
+  clipDuration?: number;
+  timelineOffset?: number;
+  onProgress?: (p: TranscriptionProgress) => void;
+}): Promise<GeneratedCaptionSegment[]> {
+  const {
+    url,
+    languageCode,
+    provider,
+    apiKey,
+    trimStart = 0,
+    clipDuration,
+    timelineOffset = 0,
+    onProgress,
+  } = params;
+
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    throw new Error('Informe sua chave API (Groq grátis ou OpenAI) para usar o Modo Turbo.');
+  }
+
+  const { pcm, duration } = await extractMono16kAudioFromUrl(
+    url,
+    trimStart,
+    clipDuration,
+    onProgress
+  );
+
+  onProgress?.({
+    stage: 'transcribing',
+    percent: 55,
+    message: 'Enviando áudio compactado (16 kHz) para Whisper Turbo...',
+  });
+
+  const wavBlob = encodeMono16kWav(pcm);
+  const form = new FormData();
+  form.append('file', wavBlob, 'audio.wav');
+  form.append('model', provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1');
+  form.append('response_format', 'verbose_json');
+  const isoLang = ISO_LANG_MAP[languageCode];
+  if (isoLang) form.append('language', isoLang);
+
+  const endpoint =
+    provider === 'groq'
+      ? 'https://api.groq.com/openai/v1/audio/transcriptions'
+      : 'https://api.openai.com/v1/audio/transcriptions';
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${trimmedKey}`,
+    },
+    body: form,
+  });
+
+  if (!res.ok) {
+    let errText = `Erro HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error?.message) errText = errJson.error.message;
+    } catch {
+      // ignore
+    }
+    throw new Error(`API ${provider.toUpperCase()}: ${errText}`);
+  }
+
+  const data = (await res.json()) as {
+    text?: string;
+    segments?: { start: number; end: number; text: string }[];
+  };
+
+  onProgress?.({
+    stage: 'done',
+    percent: 100,
+    message: 'Sincronizando legendas na timeline...',
+  });
+
+  const segments: GeneratedCaptionSegment[] = [];
+  if (Array.isArray(data.segments) && data.segments.length > 0) {
+    for (const seg of data.segments) {
+      const s = timelineOffset + Math.max(0, seg.start || 0);
+      const e = timelineOffset + Math.max((seg.start || 0) + 0.6, seg.end || (seg.start || 0) + 1.5);
+      segments.push(...splitLongCaption(seg.text || '', s, e));
+    }
+  } else if (data.text && data.text.trim()) {
+    segments.push(...splitLongCaption(data.text.trim(), timelineOffset, timelineOffset + duration));
+  }
+
+  return segments;
 }
 
 /**
