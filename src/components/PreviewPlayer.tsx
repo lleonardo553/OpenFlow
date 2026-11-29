@@ -283,20 +283,15 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = React.memo(({
   const frameStep = 1 / projectSettings.fps;
 
   return (
-    <section className="flex-1 min-w-0 bg-[#0f0f11] flex flex-col overflow-hidden">
-      {/* Top Preview Telemetry Bar (Minimalist CapCut style) */}
-      <div className="h-8 shrink-0 px-3 border-b border-white/[0.06] bg-[#141416] flex items-center justify-between gap-2 text-[11px]">
+    <section className="flex-1 min-w-0 bg-[#161618] rounded-lg border border-white/[0.06] flex flex-col overflow-hidden">
+      {/* Top Preview Bar (CapCut "Player" style) */}
+      <div className="h-9 shrink-0 px-3 border-b border-white/[0.06] bg-[#141416] flex items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-medium text-zinc-400">Player</span>
-          <span className="text-zinc-600">·</span>
-          {performanceMode === 'performance' ? (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-300 truncate">
-              <Zap className="w-3 h-3 text-[#00d2d3] shrink-0" />
-              Desempenho ({previewDims.width}×{previewDims.height}) · Exportação Original
-            </span>
-          ) : (
-            <span className="text-[10px] font-medium text-zinc-400 truncate">
-              Normal ({previewDims.width}×{previewDims.height})
+          <span className="font-medium text-zinc-200">Player</span>
+          {performanceMode === 'performance' && (
+            <span className="inline-flex items-center gap-1 text-[10px] text-[#00c4cc] truncate">
+              <Zap className="w-3 h-3 shrink-0" />
+              Desempenho ({previewDims.width}×{previewDims.height})
             </span>
           )}
         </div>
@@ -310,7 +305,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = React.memo(({
             value={previewQuality}
             onChange={(e) => onChangePreviewQuality(e.target.value as PreviewQualityOption)}
             title="Reduzir qualidade apenas na visualização durante a edição (não altera o vídeo exportado)"
-            className="rounded bg-[#1f1f23] border border-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-200 outline-none focus:border-[#00d2d3]"
+            className="rounded bg-[#1f1f23] border border-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-200 outline-none focus:border-[#00c4cc]"
           >
             <option value="auto">
               Auto ({performanceMode === 'performance' ? 'Desempenho' : 'Normal'})
@@ -329,7 +324,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = React.memo(({
       {/* Canvas Viewport */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 flex items-center justify-center p-3 relative overflow-hidden bg-[#0b0b0d]"
+        className="flex-1 min-h-0 flex items-center justify-center p-3 relative overflow-hidden bg-[#0e0e10]"
       >
         {eyedropperActive && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-md bg-[#00d2d3] text-black text-xs font-bold flex items-center gap-1.5">
