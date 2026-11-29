@@ -53,7 +53,7 @@ interface PreviewPlayerProps {
   renderTick?: number;
 }
 
-export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
+export const PreviewPlayer: React.FC<PreviewPlayerProps> = React.memo(({
   projectSettings,
   performanceMode,
   previewQuality,
@@ -102,7 +102,8 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       canvas.width = previewDims.width;
       canvas.height = previewDims.height;
     }
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    // Use hardware-accelerated GPU 2D context (alpha: false, never willReadFrequently on main preview canvas!)
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     const assetsById = new Map<string, MediaAsset>();
@@ -282,44 +283,45 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   const frameStep = 1 / projectSettings.fps;
 
   return (
-    <section className="flex-1 min-w-0 bg-[#0b0c10] flex flex-col overflow-hidden">
-      {/* Top Preview Telemetry Bar */}
-      <div className="h-9 shrink-0 px-3 border-b border-white/6 bg-[#0e1017] flex items-center justify-between gap-2 text-[11px]">
+    <section className="flex-1 min-w-0 bg-[#0f0f11] flex flex-col overflow-hidden">
+      {/* Top Preview Telemetry Bar (Minimalist CapCut style) */}
+      <div className="h-8 shrink-0 px-3 border-b border-white/[0.06] bg-[#141416] flex items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-semibold text-zinc-400">Visualização</span>
+          <span className="font-medium text-zinc-400">Player</span>
+          <span className="text-zinc-600">·</span>
           {performanceMode === 'performance' ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
-              <Zap className="w-3 h-3" />
-              Modo Desempenho ({previewDims.width}×{previewDims.height}) · Exportação Original
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-300 truncate">
+              <Zap className="w-3 h-3 text-[#00d2d3] shrink-0" />
+              Desempenho ({previewDims.width}×{previewDims.height}) · Exportação Original
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/25 text-[10px] font-semibold">
-              Modo Normal ({previewDims.width}×{previewDims.height})
+            <span className="text-[10px] font-medium text-zinc-400 truncate">
+              Normal ({previewDims.width}×{previewDims.height})
             </span>
           )}
         </div>
 
         {/* Manual Preview Quality Reducer during editing */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <label className="text-[10px] text-zinc-500 hidden sm:inline">
-            Qualidade Prévia:
+            Prévia:
           </label>
           <select
             value={previewQuality}
             onChange={(e) => onChangePreviewQuality(e.target.value as PreviewQualityOption)}
             title="Reduzir qualidade apenas na visualização durante a edição (não altera o vídeo exportado)"
-            className="rounded-md bg-[#171a24] border border-white/10 px-2 py-0.5 text-[11px] text-zinc-200 outline-none focus:border-cyan-400"
+            className="rounded bg-[#1f1f23] border border-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-200 outline-none focus:border-[#00d2d3]"
           >
             <option value="auto">
-              Auto ({performanceMode === 'performance' ? 'Desempenho' : 'Fábrica'})
+              Auto ({performanceMode === 'performance' ? 'Desempenho' : 'Normal'})
             </option>
-            <option value="140p">140p (Ultra Leve)</option>
-            <option value="240p">240p (Leve)</option>
-            <option value="360p">360p (Proxy)</option>
-            <option value="480p">480p (Fluido)</option>
-            <option value="720p">720p (HD)</option>
-            <option value="1080p">1080p (Full HD)</option>
-            <option value="original">Original 100%</option>
+            <option value="140p">140p</option>
+            <option value="240p">240p</option>
+            <option value="360p">360p</option>
+            <option value="480p">480p</option>
+            <option value="720p">720p</option>
+            <option value="1080p">1080p</option>
+            <option value="original">Original</option>
           </select>
         </div>
       </div>
@@ -327,17 +329,17 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       {/* Canvas Viewport */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 flex items-center justify-center p-4 relative overflow-hidden"
+        className="flex-1 min-h-0 flex items-center justify-center p-3 relative overflow-hidden bg-[#0b0b0d]"
       >
         {eyedropperActive && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-emerald-500 text-black text-xs font-bold shadow-lg flex items-center gap-1.5">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-md bg-[#00d2d3] text-black text-xs font-bold flex items-center gap-1.5">
             <Pipette className="w-3.5 h-3.5" />
-            Clique na cor do fundo no vídeo para remover com Chroma Key
+            Clique na cor de fundo no vídeo (Chroma Key)
           </div>
         )}
 
         <div
-          className="relative checkerboard-bg rounded-lg shadow-2xl border border-white/10 overflow-hidden flex items-center justify-center"
+          className="relative checker-bg rounded border border-white/[0.08] overflow-hidden flex items-center justify-center"
           style={{
             aspectRatio: `${projectDims.width} / ${projectDims.height}`,
             maxWidth: '100%',
@@ -356,91 +358,91 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         </div>
       </div>
 
-      {/* Transport Controls Bar */}
-      <div className="h-11 shrink-0 px-4 border-t border-white/8 bg-[#10121a] flex items-center justify-between gap-3">
+      {/* Minimalist Transport Bar */}
+      <div className="h-10 shrink-0 px-3 border-t border-white/[0.06] bg-[#141416] flex items-center justify-between gap-3">
         {/* Timecode */}
-        <div className="flex items-center gap-1.5 font-mono text-xs min-w-[165px]">
-          <span className="text-cyan-300 font-bold">
+        <div className="flex items-center gap-1.5 font-mono text-[11px] min-w-[155px]">
+          <span className="text-[#00d2d3] font-semibold">
             {formatTimecode(currentTime, projectSettings.fps)}
           </span>
           <span className="text-zinc-600">/</span>
-          <span className="text-zinc-400">
+          <span className="text-zinc-500">
             {formatTimecode(duration, projectSettings.fps)}
           </span>
         </div>
 
         {/* Center Play / Step Buttons */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => onSeek(0)}
             title="Ir para o início (Home)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/8 transition"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
           >
-            <SkipBack className="w-4 h-4" />
+            <SkipBack className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => onSeek(Math.max(0, currentTime - frameStep))}
             title="Voltar 1 quadro (←)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/8 transition"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={onTogglePlay}
             title="Reproduzir / Pausar (Espaço)"
-            className="w-9 h-9 rounded-full bg-white hover:bg-cyan-300 text-black flex items-center justify-center shadow-lg transition cursor-pointer"
+            className="w-7 h-7 rounded-full bg-zinc-100 hover:bg-[#00d2d3] text-black flex items-center justify-center transition cursor-pointer mx-1"
           >
             {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" />
+              <Pause className="w-3.5 h-3.5 fill-current" />
             ) : (
-              <Play className="w-4 h-4 fill-current ml-0.5" />
+              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
             )}
           </button>
           <button
             type="button"
             onClick={() => onSeek(Math.min(duration, currentTime + frameStep))}
             title="Avançar 1 quadro (→)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/8 transition"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
           >
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => onSeek(duration)}
             title="Ir para o final (End)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/8 transition"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
           >
-            <SkipForward className="w-4 h-4" />
+            <SkipForward className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Right Canvas Tools */}
-        <div className="flex items-center gap-1.5 min-w-[165px] justify-end">
+        <div className="flex items-center gap-1 min-w-[155px] justify-end">
           <button
             type="button"
             onClick={() => setShowGrid((v) => !v)}
-            title="Grade / Guias de Enquadramento"
-            className={`p-1.5 rounded-lg transition ${
+            title="Grade de Enquadramento"
+            className={`p-1.5 rounded transition cursor-pointer ${
               showGrid
-                ? 'bg-cyan-500/20 text-cyan-300'
-                : 'text-zinc-400 hover:text-white hover:bg-white/8'
+                ? 'bg-[#00d2d3]/20 text-[#00d2d3]'
+                : 'text-zinc-400 hover:text-white hover:bg-white/[0.07]'
             }`}
           >
-            <Grid className="w-4 h-4" />
+            <Grid className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={handleFullscreen}
             title="Tela Cheia"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/8 transition"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
           >
-            <Maximize2 className="w-4 h-4" />
+            <Maximize2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
     </section>
   );
-};
+});

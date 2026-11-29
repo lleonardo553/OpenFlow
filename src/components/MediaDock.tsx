@@ -12,6 +12,7 @@ import {
   MicOff,
   Minimize2,
   Music,
+  Play,
   Plus,
   Search,
   Smile,
@@ -45,10 +46,10 @@ import {
 } from '../utils/constants';
 import { createSynthAudioAsset } from '../utils/mediaLoader';
 import {
-  cancelActiveTranscription,
-  detectRealSpeechIntervalsFromAudio,
+  generateFastAudioAlignedCaptions,
+  LivePlaybackTranscriptionHandle,
   parseSubtitleFile,
-  transcribeMediaWithWhisperAI,
+  startLivePlaybackTranscription,
   TranscriptionProgress,
 } from '../utils/autoCaptionEngine';
 
@@ -87,7 +88,7 @@ interface MediaDockProps {
       comboType: ComboAnimationType;
     }>
   ) => void;
-  currentTime: number;
+  getCurrentTime: () => number;
 }
 
 const TABS: { id: DockTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -97,10 +98,10 @@ const TABS: { id: DockTab; label: string; icon: React.ComponentType<{ className?
   { id: 'captions', label: 'Legendas', icon: Subtitles },
   { id: 'emojis', label: 'Emojis', icon: Smile },
   { id: 'effects', label: 'Efeitos', icon: Sparkles },
-  { id: 'animations', label: 'Animações', icon: Wand2 },
+  { id: 'animations', label: 'Animar', icon: Wand2 },
 ];
 
-export const MediaDock: React.FC<MediaDockProps> = ({
+export const MediaDock: React.FC<MediaDockProps> = React.memo(({
   width,
   isExpanded,
   onToggleExpand,
@@ -119,9 +120,8 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   onGenerateAutoCaptions,
   selectedClip,
   onUpdateClipAnimation,
-  currentTime,
+  getCurrentTime,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [mediaQuery, setMediaQuery] = useState('');
   const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'video' | 'audio' | 'image'>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'large' | 'list'>('large');
@@ -129,18 +129,27 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   const [animSubTab, setAnimSubTab] = useState<'in' | 'out' | 'combo'>('in');
   const [dragOver, setDragOver] = useState(false);
 
-  // Auto-Captions state
+  // Auto-Captions state (zero-freeze, fast & reliable)
   const [captionScript, setCaptionScript] = useState('');
   const [captionLang, setCaptionLang] = useState('pt-BR');
   const [listeningMic, setListeningMic] = useState(false);
-  const [captionStatus, setCaptionStatus] = useState<string>('');
-  const [captionError, setCaptionError] = useState<string>('');
+  const [liveTranscribing, setLiveTranscribing] = useState(false);
+  const [liveInterim, setLiveInterim] = useState('');
+  const [fastAnalyzing, setFastAnalyzing] = useState(false);
+  const [captionStatus, setCaptionStatus] = useState('');
+  const [captionError, setCaptionError] = useState('');
   const [captionProgress, setCaptionProgress] = useState<TranscriptionProgress | null>(null);
-  const [isTranscribing, setIsTranscribing] = useState(false);
-  const [selectedCaptionSourceKey, setSelectedCaptionSourceKey] = useState<string>('');
+  const [selectedCaptionSourceKey, setSelectedCaptionSourceKey] = useState('');
+
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
-  const currentTimeRef = useRef(currentTime);
-  currentTimeRef.current = currentTime;
+  const liveHandleRef = useRef<LivePlaybackTranscriptionHandle | null>(null);
+
+  useEffect(() => {
+    return () => {
+      liveHandleRef.current?.stop();
+      recognitionRef.current?.stop();
+    };
+  }, []);
 
   const filteredAssets = useMemo(() => {
     const q = mediaQuery.trim().toLowerCase();
@@ -155,17 +164,17 @@ export const MediaDock: React.FC<MediaDockProps> = ({
 
   const audioAssets = useMemo(() => assets.filter((a) => a.type === 'audio'), [assets]);
 
-  // All available audio/video sources for real auto-captioning (timeline clips first, then imported files)
+  // All video/audio clips on timeline + imported video/audio files
   const captionSources = useMemo(() => {
     const assetById = new Map(assets.map((a) => [a.id, a]));
     const items: {
       key: string;
       label: string;
       url: string;
+      mediaType: 'video' | 'audio';
       trimStart: number;
-      clipDuration?: number;
+      clipDuration: number;
       timelineOffset: number;
-      kind: 'clip-video' | 'clip-audio' | 'asset-video' | 'asset-audio';
       isDemo?: boolean;
     }[] = [];
 
@@ -175,14 +184,14 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         if (a) {
           items.push({
             key: `clip:${c.id}`,
-            label: `${c.type === 'video' ? '🎬 Vídeo' : '🎵 Áudio'} na Timeline: ${c.name} (${formatShortTime(
+            label: `${c.type === 'video' ? 'Vídeo' : 'Áudio'} (Timeline): ${c.name} [${formatShortTime(
               c.startTime
-            )}–${formatShortTime(c.startTime + c.duration)})`,
+            )}–${formatShortTime(c.startTime + c.duration)}]`,
             url: a.url,
+            mediaType: c.type,
             trimStart: c.trimStart || 0,
             clipDuration: c.duration,
             timelineOffset: c.startTime,
-            kind: c.type === 'video' ? 'clip-video' : 'clip-audio',
             isDemo: a.isDemo,
           });
         }
@@ -193,14 +202,14 @@ export const MediaDock: React.FC<MediaDockProps> = ({
       if (a.type === 'video' || a.type === 'audio') {
         items.push({
           key: `asset:${a.id}`,
-          label: `${a.type === 'video' ? '📹 Vídeo Importado' : '🔊 Áudio Importado'}: ${a.name} (${formatShortTime(
+          label: `${a.type === 'video' ? 'Vídeo' : 'Áudio'} (Arquivo): ${a.name} [${formatShortTime(
             a.duration
-          )})`,
+          )}]`,
           url: a.url,
+          mediaType: a.type,
           trimStart: 0,
           clipDuration: a.duration,
-          timelineOffset: -1, // resolved from currentTimeRef on click
-          kind: a.type === 'video' ? 'asset-video' : 'asset-audio',
+          timelineOffset: -1,
           isDemo: a.isDemo,
         });
       }
@@ -209,7 +218,6 @@ export const MediaDock: React.FC<MediaDockProps> = ({
     return items;
   }, [assets, clips]);
 
-  // Keep selected caption source synced to selected clip or first real user media
   useEffect(() => {
     if (
       selectedClip &&
@@ -223,8 +231,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
       !selectedCaptionSourceKey ||
       !captionSources.some((s) => s.key === selectedCaptionSourceKey)
     ) {
-      const preferred =
-        captionSources.find((s) => !s.isDemo) || captionSources[0];
+      const preferred = captionSources.find((s) => !s.isDemo) || captionSources[0];
       setSelectedCaptionSourceKey(preferred ? preferred.key : '');
     }
   }, [selectedClip, captionSources, selectedCaptionSourceKey]);
@@ -258,107 +265,112 @@ export const MediaDock: React.FC<MediaDockProps> = ({
       .filter(Boolean);
     if (lines.length === 0) return;
 
-    let cursor = Math.max(0, currentTime);
+    let cursor = Math.max(0, getCurrentTime());
     const segments = lines.map((line) => {
       const words = line.split(/\s+/).length;
-      const dur = Math.max(1.4, Math.min(4.8, words * 0.36 + 0.6));
+      const dur = Math.max(1.4, Math.min(4.6, words * 0.36 + 0.6));
       const seg = { start: Number(cursor.toFixed(2)), duration: Number(dur.toFixed(2)), text: line };
-      cursor += dur + 0.15;
+      cursor += dur + 0.12;
       return seg;
     });
 
+    setCaptionError('');
     onGenerateAutoCaptions(segments);
-    setCaptionStatus(`${segments.length} legendas sincronizadas adicionadas na timeline!`);
+    setCaptionStatus(`${segments.length} legenda(s) adicionada(s) na timeline.`);
   };
 
-  const handleTranscribeMediaAI = async () => {
-    if (!activeCaptionSource) {
-      setCaptionError(
-        'Importe um vídeo (MP4, MOV, WebM) ou áudio (MP3, WAV) primeiro na aba Mídia.'
-      );
+  // Instant Real-Time Playback Transcription (0 MB download, 0 wait, streams live to timeline!)
+  const handleToggleLivePlaybackTranscription = () => {
+    if (liveTranscribing) {
+      liveHandleRef.current?.stop();
+      liveHandleRef.current = null;
+      setLiveTranscribing(false);
+      setLiveInterim('');
+      setCaptionProgress(null);
       return;
     }
 
-    setIsTranscribing(true);
+    if (!activeCaptionSource) {
+      setCaptionError('Importe um vídeo ou áudio na aba Mídia primeiro.');
+      return;
+    }
+
     setCaptionError('');
     setCaptionStatus('');
-    setCaptionProgress({
-      stage: 'decoding',
-      percent: 5,
-      message: 'Preparando extração de áudio...',
+    setLiveInterim('');
+    const resolvedOffset =
+      activeCaptionSource.timelineOffset >= 0
+        ? activeCaptionSource.timelineOffset
+        : Math.max(0, getCurrentTime());
+
+    const handle = startLivePlaybackTranscription({
+      url: activeCaptionSource.url,
+      mediaType: activeCaptionSource.mediaType,
+      languageCode: captionLang,
+      trimStart: activeCaptionSource.trimStart,
+      clipDuration: activeCaptionSource.clipDuration,
+      timelineOffset: resolvedOffset,
+      onSegment: (seg) => {
+        onGenerateAutoCaptions([seg]);
+        setCaptionScript((prev) => (prev ? `${prev}\n${seg.text}` : seg.text));
+      },
+      onInterim: (txt) => setLiveInterim(txt),
+      onProgress: (p) => setCaptionProgress(p),
+      onComplete: (count) => {
+        liveHandleRef.current = null;
+        setLiveTranscribing(false);
+        setLiveInterim('');
+        setCaptionProgress(null);
+        if (count > 0) {
+          setCaptionStatus(`${count} legenda(s) transcrita(s) em tempo real para a timeline.`);
+        } else {
+          setCaptionStatus(
+            'Reprodução finalizada sem fala captada pelo microfone/áudio. Você também pode usar "Sincronizar Rápido" abaixo.'
+          );
+        }
+      },
+      onError: (msg) => {
+        liveHandleRef.current = null;
+        setLiveTranscribing(false);
+        setLiveInterim('');
+        setCaptionProgress(null);
+        setCaptionError(msg);
+      },
     });
+
+    if (handle) {
+      liveHandleRef.current = handle;
+      setLiveTranscribing(true);
+    }
+  };
+
+  // Instant (< 1s) Offline Audio-Aligned Captions — NEVER errors and NEVER freezes!
+  const handleFastAudioSync = async () => {
+    if (!activeCaptionSource) {
+      if (captionScript.trim()) {
+        handleAutoSegmentScript();
+      } else {
+        setCaptionError('Importe um vídeo ou áudio na aba Mídia (ou digite falas no campo abaixo).');
+      }
+      return;
+    }
+
+    setFastAnalyzing(true);
+    setCaptionError('');
+    setCaptionStatus('');
 
     try {
       const resolvedOffset =
         activeCaptionSource.timelineOffset >= 0
           ? activeCaptionSource.timelineOffset
-          : Math.max(0, currentTimeRef.current);
+          : Math.max(0, getCurrentTime());
 
-      const segments = await transcribeMediaWithWhisperAI({
-        url: activeCaptionSource.url,
-        languageCode: captionLang,
-        trimStart: activeCaptionSource.trimStart,
-        clipDuration: activeCaptionSource.clipDuration,
-        timelineOffset: resolvedOffset,
-        onProgress: (p) => setCaptionProgress(p),
-      });
-
-      if (segments.length === 0) {
-        setCaptionError(
-          'Nenhuma fala clara foi reconhecida neste áudio. Verifique se o vídeo/áudio contém voz falada ou tente "Detectar Trechos de Fala (VAD)".'
-        );
-      } else {
-        onGenerateAutoCaptions(segments);
-        setCaptionScript(segments.map((s) => s.text).join('\n'));
-        setCaptionStatus(
-          `✓ ${segments.length} legenda(s) gerada(s) diretamente do áudio com IA e sincronizadas na timeline!`
-        );
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Erro ao transcrever o áudio do vídeo.';
-      setCaptionError(msg);
-    } finally {
-      setIsTranscribing(false);
-      setCaptionProgress(null);
-    }
-  };
-
-  const handleAutoAnalyzeAudioTrack = async () => {
-    if (!activeCaptionSource) {
-      if (captionScript.trim()) {
-        handleAutoSegmentScript();
-      } else {
-        setCaptionError(
-          'Importe um vídeo ou áudio na aba Mídia (ou digite um roteiro abaixo).'
-        );
-      }
-      return;
-    }
-
-    setIsTranscribing(true);
-    setCaptionError('');
-    setCaptionStatus('');
-    setCaptionProgress({
-      stage: 'decoding',
-      percent: 15,
-      message: 'Analisando áudio real (VAD)...',
-    });
-
-    try {
       const scriptLines = captionScript
         .split('\n')
         .map((l) => l.trim())
         .filter(Boolean);
 
-      const resolvedOffset =
-        activeCaptionSource.timelineOffset >= 0
-          ? activeCaptionSource.timelineOffset
-          : Math.max(0, currentTimeRef.current);
-
-      const segments = await detectRealSpeechIntervalsFromAudio({
+      const { segments, usedRealVad } = await generateFastAudioAlignedCaptions({
         url: activeCaptionSource.url,
         trimStart: activeCaptionSource.trimStart,
         clipDuration: activeCaptionSource.clipDuration,
@@ -367,20 +379,14 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         onProgress: (p) => setCaptionProgress(p),
       });
 
-      if (segments.length === 0) {
-        setCaptionError('Nenhum trecho de som detectado neste áudio.');
-      } else {
-        onGenerateAutoCaptions(segments);
-        setCaptionStatus(
-          `✓ ${segments.length} legenda(s) alinhada(s) aos trechos reais de fala do áudio!`
-        );
-      }
-    } catch (err) {
-      setCaptionError(
-        err instanceof Error ? err.message : 'Não foi possível analisar este áudio.'
+      onGenerateAutoCaptions(segments);
+      setCaptionStatus(
+        usedRealVad
+          ? `${segments.length} legenda(s) sincronizada(s) com os trechos de voz do áudio (< 1s).`
+          : `${segments.length} bloco(s) de legenda distribuído(s) no tempo do vídeo/áudio (clique para editar o texto no Inspetor).`
       );
     } finally {
-      setIsTranscribing(false);
+      setFastAnalyzing(false);
       setCaptionProgress(null);
     }
   };
@@ -388,20 +394,21 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   const handleImportSubtitleFile = async (file: File) => {
     try {
       const text = await file.text();
-      const offset = activeCaptionSource ? activeCaptionSource.timelineOffset : 0;
+      const offset =
+        activeCaptionSource && activeCaptionSource.timelineOffset >= 0
+          ? activeCaptionSource.timelineOffset
+          : 0;
       const segments = parseSubtitleFile(text, offset);
       if (segments.length === 0) {
-        setCaptionError('Nenhuma legenda válida encontrada no arquivo .SRT / .VTT.');
+        setCaptionError('Nenhuma legenda encontrada no arquivo .SRT / .VTT.');
         return;
       }
       setCaptionError('');
       onGenerateAutoCaptions(segments);
       setCaptionScript(segments.map((s) => s.text).join('\n'));
-      setCaptionStatus(
-        `✓ ${segments.length} legendas importadas de "${file.name}" para a timeline!`
-      );
+      setCaptionStatus(`${segments.length} legenda(s) importada(s) de "${file.name}".`);
     } catch {
-      setCaptionError('Não foi possível ler o arquivo de legendas.');
+      setCaptionError('Não foi possível ler o arquivo .SRT / .VTT.');
     }
   };
 
@@ -409,7 +416,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
     if (listeningMic) {
       recognitionRef.current?.stop();
       setListeningMic(false);
-      setCaptionStatus('Ditado por voz encerrado.');
+      setCaptionStatus('Ditado por microfone encerrado.');
       return;
     }
 
@@ -418,9 +425,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
       (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      setCaptionStatus(
-        'Reconhecimento de microfone indisponível neste navegador — use a Geração Automática por Áudio/Texto abaixo.'
-      );
+      setCaptionError('Reconhecimento de microfone indisponível neste navegador.');
       return;
     }
 
@@ -435,17 +440,17 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         start: () => void;
         stop: () => void;
       };
-      rec.lang = captionLang;
+      rec.lang = captionLang === 'auto' ? 'pt-BR' : captionLang;
       rec.continuous = true;
       rec.interimResults = false;
 
-      let speechCursor = currentTime;
+      let speechCursor = getCurrentTime();
       rec.onresult = (ev) => {
         for (let i = ev.results.length - 1; i >= 0; i--) {
           if (ev.results[i].isFinal) {
             const transcript = ev.results[i][0].transcript.trim();
             if (transcript) {
-              const dur = Math.max(1.6, transcript.split(/\s+/).length * 0.4);
+              const dur = Math.max(1.5, transcript.split(/\s+/).length * 0.38);
               onGenerateAutoCaptions([{ start: speechCursor, duration: dur, text: transcript }]);
               speechCursor += dur + 0.1;
               setCaptionScript((prev) => (prev ? `${prev}\n${transcript}` : transcript));
@@ -457,25 +462,26 @@ export const MediaDock: React.FC<MediaDockProps> = ({
       };
       rec.onerror = () => {
         setListeningMic(false);
-        setCaptionStatus('Permissão de microfone negada ou indisponível.');
+        setCaptionError('Permissão de microfone negada ou indisponível.');
       };
       rec.onend = () => setListeningMic(false);
       rec.start();
       recognitionRef.current = rec;
+      setCaptionError('');
       setListeningMic(true);
-      setCaptionStatus('Ouvindo microfone... fale para gerar legendas automáticas na timeline.');
+      setCaptionStatus('Ouvindo microfone... fale para gerar legendas na timeline.');
     } catch {
-      setCaptionStatus('Não foi possível iniciar o reconhecimento de voz.');
+      setCaptionError('Não foi possível iniciar o reconhecimento de voz.');
     }
   };
 
   return (
     <aside
       style={{ width }}
-      className="shrink-0 bg-[#12141c] border-r border-white/8 flex overflow-hidden"
+      className="shrink-0 bg-[#161618] border-r border-white/[0.07] flex overflow-hidden"
     >
-      {/* Vertical Icon Rail (CapCut style) */}
-      <nav className="w-15 shrink-0 bg-[#0e1017] border-r border-white/8 flex flex-col items-center py-2 gap-1">
+      {/* Minimalist CapCut Vertical Icon Rail */}
+      <nav className="w-14 shrink-0 bg-[#111113] border-r border-white/[0.06] flex flex-col items-center py-2 gap-1">
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -484,10 +490,10 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               key={t.id}
               type="button"
               onClick={() => onChangeTab(t.id)}
-              className={`w-12 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+              className={`w-11 py-2 rounded-lg flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
                 active
-                  ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/5 border border-transparent'
+                  ? 'bg-white/[0.08] text-[#00d2d3]'
+                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.04]'
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -497,9 +503,9 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         })}
       </nav>
 
-      {/* Active Drawer Content */}
+      {/* Active Panel */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* MEDIA TAB (Spacious, Resizable, Multiple View Modes + Drag to Timeline) */}
+        {/* MEDIA TAB */}
         {activeTab === 'media' && (
           <div
             onDragOver={(e) => {
@@ -511,98 +517,88 @@ export const MediaDock: React.FC<MediaDockProps> = ({
             onDragLeave={() => setDragOver(false)}
             onDrop={handleDropFiles}
             className={`flex-1 flex flex-col overflow-hidden p-3 space-y-2.5 transition ${
-              dragOver ? 'bg-cyan-500/10 ring-2 ring-inset ring-cyan-400' : ''
+              dragOver ? 'bg-[#00d2d3]/10 ring-1 ring-inset ring-[#00d2d3]' : ''
             }`}
           >
-            {/* Header Row with Import + View Mode + Expand Panel */}
+            {/* Header */}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <h2 className="text-xs font-bold text-white uppercase tracking-wider truncate">
-                  Arquivos ({assets.length})
-                </h2>
-              </div>
+              <h2 className="text-xs font-semibold text-zinc-200 truncate">
+                Mídia ({assets.length})
+              </h2>
 
               <div className="flex items-center gap-1 shrink-0">
-                {/* View mode switcher */}
-                <div className="flex items-center bg-[#0c0e14] border border-white/10 rounded-lg p-0.5">
+                <div className="flex items-center bg-[#111113] border border-white/[0.07] rounded-md p-0.5">
                   <button
                     type="button"
                     onClick={() => setViewMode('large')}
-                    title="Visualização Grande (Cartões Amplos)"
+                    title="Cartões Grandes"
                     className={`p-1 rounded transition cursor-pointer ${
                       viewMode === 'large'
-                        ? 'bg-cyan-500/25 text-cyan-300'
-                        : 'text-zinc-500 hover:text-white'
+                        ? 'bg-white/[0.12] text-white'
+                        : 'text-zinc-500 hover:text-zinc-200'
                     }`}
                   >
-                    <Square className="w-3.5 h-3.5" />
+                    <Square className="w-3 h-3" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('grid')}
-                    title="Grade (2 colunas)"
+                    title="Grade"
                     className={`p-1 rounded transition cursor-pointer ${
                       viewMode === 'grid'
-                        ? 'bg-cyan-500/25 text-cyan-300'
-                        : 'text-zinc-500 hover:text-white'
+                        ? 'bg-white/[0.12] text-white'
+                        : 'text-zinc-500 hover:text-zinc-200'
                     }`}
                   >
-                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <LayoutGrid className="w-3 h-3" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('list')}
-                    title="Lista Detalhada"
+                    title="Lista"
                     className={`p-1 rounded transition cursor-pointer ${
                       viewMode === 'list'
-                        ? 'bg-cyan-500/25 text-cyan-300'
-                        : 'text-zinc-500 hover:text-white'
+                        ? 'bg-white/[0.12] text-white'
+                        : 'text-zinc-500 hover:text-zinc-200'
                     }`}
                   >
-                    <List className="w-3.5 h-3.5" />
+                    <List className="w-3 h-3" />
                   </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={onToggleExpand}
-                  title={isExpanded ? 'Restaurar largura do painel' : 'Ampliar área de arquivos importados'}
-                  className="p-1.5 rounded-lg bg-[#181b26] hover:bg-white/12 border border-white/10 text-zinc-300 hover:text-cyan-300 transition cursor-pointer"
+                  title={isExpanded ? 'Restaurar largura' : 'Ampliar área de arquivos'}
+                  className="p-1.5 rounded-md bg-[#222226] hover:bg-[#2c2c31] border border-white/[0.07] text-zinc-400 hover:text-white transition cursor-pointer"
                 >
-                  {isExpanded ? (
-                    <Minimize2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <Maximize2 className="w-3.5 h-3.5" />
-                  )}
+                  {isExpanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
                 </button>
               </div>
             </div>
 
-            {/* Direct-click native <input type="file"> overlay — 100% reliable on Chrome, Edge, Firefox, Safari, Electron & iframes */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 overflow-hidden rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 hover:from-cyan-500/35 hover:to-indigo-500/35 border border-cyan-400/45 transition">
-                <div className="py-2.5 px-3 text-cyan-100 text-xs font-bold flex items-center justify-center gap-2 pointer-events-none">
-                  <Upload className="w-4 h-4 text-cyan-300 shrink-0" />
-                  <span>Importar do PC (MP4, MOV, WebM, MP3, WAV)</span>
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  title="Clique para escolher arquivos de vídeo, áudio ou imagem do seu computador"
-                  accept={FILE_ACCEPT_STRING}
-                  onChange={(e) => {
-                    const picked = e.target.files ? Array.from(e.target.files) : [];
-                    e.target.value = '';
-                    if (picked.length > 0) {
-                      setMediaQuery('');
-                      setMediaTypeFilter('all');
-                      onImportFiles(picked);
-                    }
-                  }}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                />
+            {/* Minimalist Direct-Click Import Button */}
+            <div className="relative overflow-hidden rounded-lg bg-[#222226] hover:bg-[#2a2a30] border border-white/[0.09] transition">
+              <div className="py-2 px-3 text-zinc-100 text-xs font-semibold flex items-center justify-center gap-2 pointer-events-none">
+                <Upload className="w-3.5 h-3.5 text-[#00d2d3] shrink-0" />
+                <span>Importar do PC</span>
               </div>
+              <input
+                type="file"
+                multiple
+                title="Importar MP4, MOV, WebM, MP3, WAV ou imagens"
+                accept={FILE_ACCEPT_STRING}
+                onChange={(e) => {
+                  const picked = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  if (picked.length > 0) {
+                    setMediaQuery('');
+                    setMediaTypeFilter('all');
+                    onImportFiles(picked);
+                  }
+                }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+              />
             </div>
 
             {/* Search & Filter */}
@@ -613,8 +609,8 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                   type="text"
                   value={mediaQuery}
                   onChange={(e) => setMediaQuery(e.target.value)}
-                  placeholder="Localizar arquivo importado..."
-                  className="w-full rounded-lg bg-[#181b26] border border-white/10 pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-cyan-400"
+                  placeholder="Localizar arquivo..."
+                  className="w-full rounded-md bg-[#111113] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#00d2d3]"
                 />
               </div>
               <select
@@ -622,7 +618,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                 onChange={(e) =>
                   setMediaTypeFilter(e.target.value as 'all' | 'video' | 'audio' | 'image')
                 }
-                className="rounded-lg bg-[#181b26] border border-white/10 px-2 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-cyan-400"
+                className="rounded-md bg-[#111113] border border-white/[0.08] px-2 py-1.5 text-[11px] text-zinc-300 outline-none focus:border-[#00d2d3]"
               >
                 <option value="all">Todos</option>
                 <option value="video">Vídeos</option>
@@ -631,183 +627,175 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               </select>
             </div>
 
-            {/* Hint strip */}
-            <div className="text-[10px] text-zinc-500 flex items-center justify-between px-0.5">
-              <span>Arraste o arquivo direto para a timeline ou clique em + Timeline</span>
-            </div>
-
-            {/* Spacious Scrollable Assets View */}
-            <div className="flex-1 overflow-y-auto pr-1 space-y-2">
+            {/* Assets List */}
+            <div className="flex-1 overflow-y-auto pr-0.5 space-y-2">
               {filteredAssets.length === 0 ? (
-                <div className="py-10 text-center space-y-3 border-2 border-dashed border-white/10 rounded-2xl px-4">
-                  <Upload className="w-7 h-7 text-zinc-500 mx-auto" />
+                <div className="text-center py-10 px-3 space-y-2.5 border border-dashed border-white/[0.08] rounded-lg">
                   <p className="text-xs text-zinc-400">
-                    {assets.length === 0
-                      ? 'Arraste arquivos do seu PC para cá ou clique em Importar Mídia.'
-                      : 'Nenhum arquivo encontrado com esse filtro.'}
+                    Clique em <strong className="text-zinc-200">Importar do PC</strong> ou arraste arquivos aqui.
                   </p>
-                  {assets.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={onLoadDemoProject}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 text-xs font-semibold transition cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      Carregar Mídia Demo (Chroma Key)
-                    </button>
-                  )}
+                  <p className="text-[10px] text-zinc-500">
+                    MP4 · MOV · WebM · MP3 · WAV · PNG · JPG
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onLoadDemoProject}
+                    className="px-3 py-1.5 rounded-md bg-[#222226] hover:bg-[#2c2c31] text-zinc-300 text-[11px] font-medium transition cursor-pointer"
+                  >
+                    Carregar Projeto Demo
+                  </button>
                 </div>
-              ) : viewMode === 'list' ? (
-                <div className="space-y-1.5">
+              ) : viewMode === 'large' ? (
+                <div className={width >= 520 ? 'grid grid-cols-2 gap-2.5' : 'space-y-2'}>
                   {filteredAssets.map((asset) => (
                     <div
                       key={asset.id}
                       draggable
                       onDragStart={(e) => handleAssetDragStart(e, asset)}
-                      className="group rounded-xl bg-[#181b26] hover:bg-[#1e2230] border border-white/8 hover:border-cyan-400/50 p-2 flex items-center gap-2.5 transition cursor-grab active:cursor-grabbing"
+                      className="group rounded-lg bg-[#1d1d21] border border-white/[0.07] hover:border-white/20 overflow-hidden transition"
                     >
-                      <div className="w-16 h-11 rounded-lg bg-[#0c0e14] overflow-hidden flex items-center justify-center shrink-0 relative">
+                      <div className="aspect-video bg-[#111113] relative flex items-center justify-center overflow-hidden">
                         {asset.thumbnail ? (
                           <img
                             src={asset.thumbnail}
                             alt={asset.name}
                             className="w-full h-full object-cover"
+                            draggable={false}
                           />
                         ) : asset.type === 'audio' ? (
-                          <FileAudio className="w-5 h-5 text-emerald-400" />
+                          <FileAudio className="w-8 h-8 text-zinc-500" />
                         ) : (
-                          <FileVideo className="w-5 h-5 text-indigo-400" />
+                          <FileVideo className="w-8 h-8 text-zinc-500" />
                         )}
-                        <span className="absolute bottom-0.5 right-0.5 px-1 text-[8px] font-mono rounded bg-black/80 text-white">
+
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-semibold text-zinc-200 uppercase">
+                          {asset.extension}
+                        </span>
+                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-zinc-200">
                           {formatShortTime(asset.duration)}
                         </span>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveAsset(asset.id);
+                          }}
+                          title="Remover arquivo"
+                          className="absolute top-1.5 right-1.5 p-1 rounded bg-black/75 text-zinc-400 hover:text-white opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
 
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-semibold text-white truncate" title={asset.name}>
-                          {asset.name}
+                      <div className="p-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium text-zinc-100 truncate" title={asset.name}>
+                            {asset.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-500">
+                            {formatFileSize(asset.size)}
+                            {asset.width && asset.height ? ` · ${asset.width}×${asset.height}` : ''}
+                          </div>
                         </div>
-                        <div className="text-[10px] text-zinc-400 flex items-center gap-2 mt-0.5">
-                          <span className="px-1 py-0.2 rounded bg-white/8 text-zinc-200 font-bold text-[9px]">
-                            {asset.extension}
-                          </span>
-                          <span>{asset.width ? `${asset.width}×${asset.height}` : 'Áudio'}</span>
-                          <span>{formatFileSize(asset.size)}</span>
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => onRequestAddAssetToTimeline(asset)}
-                          title="Adicionar à Timeline (escolher posição ou nova camada)"
-                          className="px-2 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-black font-bold text-[10px] inline-flex items-center gap-1 transition cursor-pointer"
+                          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#00d2d3] hover:bg-[#19e3e4] text-black text-[11px] font-bold transition cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
                           Timeline
                         </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : viewMode === 'grid' ? (
+                <div className={width >= 520 ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'}>
+                  {filteredAssets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      draggable
+                      onDragStart={(e) => handleAssetDragStart(e, asset)}
+                      className="group rounded-lg bg-[#1d1d21] border border-white/[0.07] hover:border-white/20 overflow-hidden transition flex flex-col"
+                    >
+                      <div className="h-24 bg-[#111113] relative flex items-center justify-center overflow-hidden">
+                        {asset.thumbnail ? (
+                          <img
+                            src={asset.thumbnail}
+                            alt={asset.name}
+                            className="w-full h-full object-cover"
+                            draggable={false}
+                          />
+                        ) : asset.type === 'audio' ? (
+                          <FileAudio className="w-7 h-7 text-zinc-500" />
+                        ) : (
+                          <FileVideo className="w-7 h-7 text-zinc-500" />
+                        )}
+                        <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[9px] font-mono text-zinc-200">
+                          {formatShortTime(asset.duration)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onRequestAddAssetToTimeline(asset)}
+                          title="Adicionar à Timeline"
+                          className="absolute bottom-1 left-1 w-6 h-6 rounded bg-[#00d2d3] text-black flex items-center justify-center opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="p-1.5 flex items-center justify-between gap-1">
+                        <div className="text-[11px] font-medium text-zinc-200 truncate" title={asset.name}>
+                          {asset.name}
+                        </div>
                         <button
                           type="button"
                           onClick={() => onRemoveAsset(asset.id)}
-                          title="Remover arquivo"
-                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                          className="text-zinc-600 hover:text-zinc-200 shrink-0 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div
-                  className={
-                    viewMode === 'large'
-                      ? isExpanded
-                        ? 'grid grid-cols-2 gap-2.5'
-                        : 'grid grid-cols-1 gap-2.5'
-                      : isExpanded
-                      ? 'grid grid-cols-3 gap-2'
-                      : 'grid grid-cols-2 gap-2'
-                  }
-                >
+                <div className="space-y-1.5">
                   {filteredAssets.map((asset) => (
                     <div
                       key={asset.id}
                       draggable
                       onDragStart={(e) => handleAssetDragStart(e, asset)}
-                      className="group rounded-xl bg-[#181b26] border border-white/8 hover:border-cyan-400/60 overflow-hidden flex flex-col transition cursor-grab active:cursor-grabbing"
+                      className="group flex items-center gap-2.5 p-2 rounded-lg bg-[#1d1d21] border border-white/[0.07] hover:border-white/20 transition"
                     >
-                      <div
-                        className={`relative bg-[#0c0e14] flex items-center justify-center overflow-hidden ${
-                          viewMode === 'large' ? 'h-32' : 'h-24'
-                        }`}
-                      >
+                      <div className="w-16 h-10 rounded bg-[#111113] shrink-0 overflow-hidden flex items-center justify-center">
                         {asset.thumbnail ? (
                           <img
                             src={asset.thumbnail}
                             alt={asset.name}
                             className="w-full h-full object-cover"
+                            draggable={false}
                           />
                         ) : asset.type === 'audio' ? (
-                          <div className="flex items-end gap-1 h-14 px-3 w-full justify-center">
-                            {(asset.waveform || [0.3, 0.7, 0.5, 0.9, 0.4, 0.8, 0.5])
-                              .slice(0, 26)
-                              .map((v, idx) => (
-                                <div
-                                  key={idx}
-                                  className="flex-1 max-w-[4px] rounded-full bg-emerald-400/85"
-                                  style={{ height: `${Math.max(15, v * 100)}%` }}
-                                />
-                              ))}
-                          </div>
+                          <FileAudio className="w-4 h-4 text-zinc-500" />
                         ) : (
-                          <FileVideo className="w-8 h-8 text-indigo-400" />
+                          <FileVideo className="w-4 h-4 text-zinc-500" />
                         )}
-
-                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-black/75 text-zinc-100">
-                          {asset.extension}
-                        </span>
-                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 text-[10px] font-mono rounded bg-black/80 text-white">
-                          {formatShortTime(asset.duration)}
-                        </span>
                       </div>
-
-                      <div className="p-2 space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div
-                              className="text-xs font-semibold text-white truncate"
-                              title={asset.name}
-                            >
-                              {asset.name}
-                            </div>
-                            <div className="text-[10px] text-zinc-400 flex items-center gap-2 mt-0.5">
-                              <span>
-                                {asset.width ? `${asset.width}×${asset.height}` : 'Áudio'}
-                              </span>
-                              <span>·</span>
-                              <span>{formatFileSize(asset.size)}</span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveAsset(asset.id)}
-                            title="Remover da biblioteca"
-                            className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-zinc-100 truncate">{asset.name}</div>
+                        <div className="text-[10px] text-zinc-500">
+                          {asset.extension} · {formatShortTime(asset.duration)} · {formatFileSize(asset.size)}
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => onRequestAddAssetToTimeline(asset)}
-                          className="w-full py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-400 text-cyan-200 hover:text-black border border-cyan-500/30 font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Adicionar à Timeline
-                        </button>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => onRequestAddAssetToTimeline(asset)}
+                        className="px-2 py-1 rounded bg-[#00d2d3] hover:bg-[#19e3e4] text-black text-[10px] font-bold shrink-0 cursor-pointer"
+                      >
+                        + Timeline
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -819,13 +807,12 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         {/* AUDIO TAB */}
         {activeTab === 'audio' && (
           <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-3">
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Trilhas & Efeitos Sonoros
-            </h2>
-            <div className="relative overflow-hidden rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 transition">
-              <div className="py-2 px-3 text-emerald-100 text-xs font-bold flex items-center justify-center gap-2 pointer-events-none">
-                <Upload className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                <span>Importar Áudio do PC (MP3, WAV, M4A, OGG)</span>
+            <h2 className="text-xs font-semibold text-zinc-200">Áudio</h2>
+
+            <div className="relative overflow-hidden rounded-lg bg-[#222226] hover:bg-[#2a2a30] border border-white/[0.09] transition">
+              <div className="py-2 px-3 text-zinc-100 text-xs font-semibold flex items-center justify-center gap-2 pointer-events-none">
+                <Upload className="w-3.5 h-3.5 text-[#00d2d3]" />
+                <span>Importar Áudio (MP3, WAV)</span>
               </div>
               <input
                 type="file"
@@ -841,45 +828,41 @@ export const MediaDock: React.FC<MediaDockProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase text-zinc-500">
-                Biblioteca Integrada (WAV Real)
+              <div className="text-[10px] font-medium uppercase text-zinc-500">
+                Trilhas & Efeitos Integrados
               </div>
               {(
                 [
-                  ['lofi-beat', 'Lo-Fi Studio Beat', '12s · Trilha'],
-                  ['cyber-synth', 'Cyberpunk Synthwave', '12s · Eletrônica'],
-                  ['whoosh-sfx', 'Transição Whoosh', '1.2s · SFX'],
-                  ['pop-sfx', 'Efeito Pop UI', '0.6s · SFX'],
+                  ['lofi-beat', 'Lo-Fi Studio Beat', '12s'],
+                  ['cyber-synth', 'Synthwave Pulse', '12s'],
+                  ['whoosh-sfx', 'Transição Whoosh', '1.2s'],
+                  ['pop-sfx', 'Pop UI', '0.6s'],
                 ] as const
               ).map(([preset, title, meta]) => (
                 <button
                   key={preset}
                   type="button"
                   onClick={() => onAddSynthAsset(createSynthAudioAsset(preset), true)}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-[#181b26] hover:bg-[#1f2433] border border-white/8 transition text-left cursor-pointer"
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.06] transition text-left cursor-pointer"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-                      <Music className="w-3.5 h-3.5" />
-                    </div>
+                    <Music className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">{title}</div>
-                      <div className="text-[10px] text-zinc-400">{meta}</div>
+                      <div className="text-xs font-medium text-zinc-200 truncate">{title}</div>
+                      <div className="text-[10px] text-zinc-500">{meta}</div>
                     </div>
                   </div>
-                  <Plus className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <Plus className="w-3.5 h-3.5 text-[#00d2d3] shrink-0" />
                 </button>
               ))}
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1.5 pt-2 border-t border-white/8">
-              <div className="text-[10px] font-semibold uppercase text-zinc-500">
-                Seus Áudios Importados ({audioAssets.length})
+            <div className="flex-1 overflow-y-auto space-y-1.5 pt-2 border-t border-white/[0.06]">
+              <div className="text-[10px] font-medium uppercase text-zinc-500">
+                Importados ({audioAssets.length})
               </div>
               {audioAssets.length === 0 ? (
-                <p className="text-[11px] text-zinc-500 py-3">
-                  Nenhum MP3 ou WAV importado.
-                </p>
+                <p className="text-[11px] text-zinc-500 py-2">Nenhum áudio importado.</p>
               ) : (
                 audioAssets.map((a) => (
                   <button
@@ -888,13 +871,13 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                     draggable
                     onDragStart={(e) => handleAssetDragStart(e, a)}
                     onClick={() => onRequestAddAssetToTimeline(a)}
-                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#181b26] hover:bg-[#222638] text-left transition cursor-pointer"
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#1d1d21] hover:bg-[#26262b] text-left transition cursor-pointer"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <FileAudio className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <FileAudio className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                       <span className="text-xs text-zinc-200 truncate">{a.name}</span>
                     </div>
-                    <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <Plus className="w-3.5 h-3.5 text-[#00d2d3] shrink-0" />
                   </button>
                 ))
               )}
@@ -904,21 +887,19 @@ export const MediaDock: React.FC<MediaDockProps> = ({
 
         {/* TEXT TAB */}
         {activeTab === 'text' && (
-          <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-3">
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Textos & Títulos
-            </h2>
+          <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
+            <h2 className="text-xs font-semibold text-zinc-200">Texto & Títulos</h2>
             <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
               {TEXT_PRESETS.map((preset) => (
                 <button
                   key={preset.name}
                   type="button"
                   onClick={() => onAddTextClip(preset.name, preset.style)}
-                  className="w-full rounded-xl bg-[#181b26] hover:bg-[#202536] border border-white/8 hover:border-cyan-400/50 p-3 text-left transition group cursor-pointer"
+                  className="w-full rounded-lg bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.06] p-2.5 text-left transition group cursor-pointer"
                 >
-                  <div className="h-12 rounded-lg bg-[#0c0e14] flex items-center justify-center mb-2 overflow-hidden px-2">
+                  <div className="h-11 rounded bg-[#111113] flex items-center justify-center mb-1.5 overflow-hidden px-2">
                     <span
-                      className="text-sm font-extrabold truncate px-2 py-0.5 rounded"
+                      className="text-sm font-bold truncate px-2 py-0.5 rounded"
                       style={{
                         color: preset.style.color || '#fff',
                         backgroundColor:
@@ -931,8 +912,8 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-zinc-200">{preset.name}</span>
-                    <span className="text-[10px] text-cyan-400 opacity-0 group-hover:opacity-100 transition">
+                    <span className="text-xs font-medium text-zinc-300">{preset.name}</span>
+                    <span className="text-[10px] text-[#00d2d3] opacity-0 group-hover:opacity-100 transition">
                       + Adicionar
                     </span>
                   </div>
@@ -942,214 +923,182 @@ export const MediaDock: React.FC<MediaDockProps> = ({
           </div>
         )}
 
-        {/* AUTO-CAPTIONS TAB (Real AI Whisper transcription from Video Audio & Audio files!) */}
+        {/* AUTO-CAPTIONS TAB (Fast, Instant, Zero-Freeze!) */}
         {activeTab === 'captions' && (
           <div className="flex-1 flex flex-col overflow-y-auto p-3 space-y-3">
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Legendas Automáticas (IA)
-            </h2>
-            <p className="text-[11px] text-zinc-400 leading-relaxed">
-              Transcreva automaticamente a fala real do <strong className="text-zinc-200">áudio de qualquer vídeo (MP4, MOV, WebM)</strong> ou <strong className="text-zinc-200">arquivo de áudio (MP3, WAV)</strong> direto para uma camada sincronizada na timeline.
-            </p>
+            <h2 className="text-xs font-semibold text-zinc-200">Legendas Automáticas</h2>
 
-            {/* Video / Audio Source Picker */}
             <div>
-              <label className="block text-[10px] font-semibold uppercase text-zinc-500 mb-1">
-                Vídeo ou Áudio para Legendar
+              <label className="block text-[10px] font-medium uppercase text-zinc-500 mb-1">
+                Vídeo ou Áudio de Origem
               </label>
               {captionSources.length === 0 ? (
-                <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-2 text-[11px] text-amber-200">
-                  Importe um vídeo ou áudio na aba <strong>Mídia</strong> primeiro para gerar legendas automáticas a partir dele.
+                <div className="rounded-lg bg-[#1d1d21] border border-white/[0.07] px-2.5 py-2 text-[11px] text-zinc-400">
+                  Importe um vídeo ou áudio na aba <strong className="text-zinc-200">Mídia</strong> primeiro.
                 </div>
               ) : (
-                <div className="space-y-1.5">
-                  <select
-                    value={activeCaptionSource?.key || ''}
-                    onChange={(e) => setSelectedCaptionSourceKey(e.target.value)}
-                    disabled={isTranscribing}
-                    className="w-full rounded-lg bg-[#181b26] border border-white/10 px-2.5 py-2 text-xs text-white outline-none focus:border-cyan-400"
-                  >
-                    {captionSources.map((src) => (
-                      <option key={src.key} value={src.key}>
-                        {src.label}
-                      </option>
-                    ))}
-                  </select>
-                  {activeCaptionSource?.isDemo && (
-                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[10px] text-amber-200 leading-snug">
-                      ⚠️ Este item é uma trilha instrumental de demonstração (sem voz falada). Selecione ou importe um vídeo/áudio com voz para a IA transcrever!
-                    </div>
-                  )}
-                </div>
+                <select
+                  value={activeCaptionSource?.key || ''}
+                  onChange={(e) => setSelectedCaptionSourceKey(e.target.value)}
+                  disabled={liveTranscribing || fastAnalyzing}
+                  className="w-full rounded-md bg-[#111113] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-[#00d2d3]"
+                >
+                  {captionSources.map((src) => (
+                    <option key={src.key} value={src.key}>
+                      {src.label}
+                    </option>
+                  ))}
+                </select>
               )}
             </div>
 
             <div>
-              <label className="block text-[10px] font-semibold uppercase text-zinc-500 mb-1">
-                Idioma Falado no Vídeo / Áudio
+              <label className="block text-[10px] font-medium uppercase text-zinc-500 mb-1">
+                Idioma
               </label>
               <select
                 value={captionLang}
                 onChange={(e) => setCaptionLang(e.target.value)}
-                disabled={isTranscribing}
-                className="w-full rounded-lg bg-[#181b26] border border-white/10 px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-400"
+                disabled={liveTranscribing || fastAnalyzing}
+                className="w-full rounded-md bg-[#111113] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-[#00d2d3]"
               >
                 <option value="pt-BR">Português (Brasil)</option>
                 <option value="en-US">Inglês (US)</option>
                 <option value="es-ES">Espanhol</option>
-                <option value="fr-FR">Francês</option>
-                <option value="de-DE">Alemão</option>
-                <option value="it-IT">Italiano</option>
-                <option value="ja-JP">Japonês</option>
-                <option value="auto">Detectar Idioma Automaticamente</option>
               </select>
             </div>
 
-            {/* Primary Real AI Transcription Button */}
+            {/* Primary Fast Action: Live Real-Time Playback Transcription (0 MB download!) */}
             <button
               type="button"
-              disabled={isTranscribing || !activeCaptionSource}
-              onClick={handleTranscribeMediaAI}
-              className="w-full py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-black disabled:opacity-45 disabled:cursor-not-allowed shadow-md shadow-cyan-500/20"
+              disabled={fastAnalyzing || (!liveTranscribing && !activeCaptionSource)}
+              onClick={handleToggleLivePlaybackTranscription}
+              className={`w-full py-2 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-40 ${
+                liveTranscribing
+                  ? 'bg-red-500 hover:bg-red-400 text-white'
+                  : 'bg-[#00d2d3] hover:bg-[#19e3e4] text-black'
+              }`}
             >
-              {isTranscribing ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              {isTranscribing
-                ? 'Transcrevendo Áudio...'
-                : 'Gerar Legendas do Vídeo / Áudio (IA)'}
+              {liveTranscribing ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+              {liveTranscribing
+                ? 'Parar e Manter Legendas'
+                : 'Transcrever Áudio / Vídeo Agora'}
             </button>
 
-            {/* Live Progress Bar with Cancel button */}
+            {/* Instant Offline Audio Sync (< 1s, never errors!) */}
+            <button
+              type="button"
+              disabled={liveTranscribing || fastAnalyzing || !activeCaptionSource}
+              onClick={handleFastAudioSync}
+              className="w-full py-2 px-3 rounded-lg bg-[#222226] hover:bg-[#2c2c31] border border-white/[0.08] text-zinc-200 font-medium text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-40"
+            >
+              {fastAnalyzing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00d2d3]" />
+              ) : (
+                <Subtitles className="w-3.5 h-3.5 text-[#00d2d3]" />
+              )}
+              Sincronizar Blocos pelo Áudio (Instantâneo)
+            </button>
+
             {captionProgress && (
-              <div className="rounded-xl bg-[#181b26] border border-cyan-500/30 p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-cyan-200 gap-2">
+              <div className="rounded-lg bg-[#1d1d21] border border-white/[0.08] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-zinc-300 gap-2">
                   <span className="truncate">{captionProgress.message}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-mono font-bold">{captionProgress.percent}%</span>
-                    <button
-                      type="button"
-                      onClick={() => cancelActiveTranscription()}
-                      className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-[10px] font-bold cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
+                  <span className="font-mono text-[#00d2d3] shrink-0">{captionProgress.percent}%</span>
                 </div>
-                <div className="h-1.5 w-full rounded-full bg-black/50 overflow-hidden">
+                <div className="h-1 w-full rounded-full bg-black/50 overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-cyan-400 to-indigo-400 transition-all duration-300"
+                    className="h-full bg-[#00d2d3] transition-all duration-200"
                     style={{ width: `${captionProgress.percent}%` }}
                   />
                 </div>
-              </div>
-            )}
-
-            {/* Secondary: Offline Real Audio VAD & Mic & SRT Import */}
-            <div className="grid grid-cols-1 gap-1.5">
-              <button
-                type="button"
-                disabled={isTranscribing || !activeCaptionSource}
-                onClick={handleAutoAnalyzeAudioTrack}
-                className="w-full py-2 px-3 rounded-xl bg-[#181b26] hover:bg-[#222738] border border-cyan-500/30 text-cyan-300 font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-45"
-              >
-                <Subtitles className="w-3.5 h-3.5" />
-                Detectar Trechos de Fala no Áudio Real (Offline)
-              </button>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleToggleLiveSpeech}
-                  className={`py-2 px-2 rounded-xl font-semibold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                    listeningMic
-                      ? 'bg-rose-500 text-white animate-pulse'
-                      : 'bg-[#181b26] hover:bg-white/10 border border-white/10 text-zinc-200'
-                  }`}
-                >
-                  {listeningMic ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  {listeningMic ? 'Parar Mic' : 'Microfone'}
-                </button>
-
-                <div className="relative overflow-hidden rounded-xl bg-[#181b26] hover:bg-white/10 border border-white/10 transition">
-                  <div className="py-2 px-2 text-zinc-200 font-semibold text-[11px] flex items-center justify-center gap-1.5 pointer-events-none">
-                    <FileText className="w-3.5 h-3.5 text-amber-300" />
-                    Importar .SRT
+                {liveInterim && (
+                  <div className="text-[10px] text-zinc-400 italic truncate">
+                    “{liveInterim}”
                   </div>
-                  <input
-                    type="file"
-                    accept=".srt,.vtt,text/plain"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) handleImportSubtitleFile(f);
-                    }}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {captionError && (
-              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2.5 py-2 text-[11px] text-rose-200 leading-relaxed space-y-2">
-                <div>{captionError}</div>
-                {activeCaptionSource && !isTranscribing && (
-                  <button
-                    type="button"
-                    onClick={handleAutoAnalyzeAudioTrack}
-                    className="w-full py-1.5 px-2 rounded-md bg-white/10 hover:bg-white/15 text-white font-semibold text-[11px] transition cursor-pointer"
-                  >
-                    Usar Detecção de Fala Offline (VAD) neste áudio
-                  </button>
                 )}
               </div>
             )}
 
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleLiveSpeech}
+                className={`py-1.5 px-2 rounded-lg font-medium text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  listeningMic
+                    ? 'bg-red-500 text-white'
+                    : 'bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] text-zinc-300'
+                }`}
+              >
+                {listeningMic ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {listeningMic ? 'Parar' : 'Microfone'}
+              </button>
+
+              <div className="relative overflow-hidden rounded-lg bg-[#1d1d21] hover:bg-[#26262b] border border-white/[0.07] transition">
+                <div className="py-1.5 px-2 text-zinc-300 font-medium text-[11px] flex items-center justify-center gap-1.5 pointer-events-none">
+                  <FileText className="w-3.5 h-3.5 text-zinc-400" />
+                  Importar .SRT
+                </div>
+                <input
+                  type="file"
+                  accept=".srt,.vtt,text/plain"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) handleImportSubtitleFile(f);
+                  }}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                />
+              </div>
+            </div>
+
+            {captionError && (
+              <div className="rounded-lg bg-red-500/10 border border-red-500/25 px-2.5 py-2 text-[11px] text-red-200 leading-relaxed">
+                {captionError}
+              </div>
+            )}
+
             {captionStatus && (
-              <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-2 text-[11px] text-emerald-200 leading-relaxed">
+              <div className="rounded-lg bg-white/[0.05] border border-white/[0.08] px-2.5 py-2 text-[11px] text-zinc-200 leading-relaxed">
                 {captionStatus}
               </div>
             )}
 
-            <div className="space-y-1.5 pt-2 border-t border-white/8">
-              <label className="block text-[10px] font-semibold uppercase text-zinc-500">
-                Roteiro / Texto Transcrito (1 legenda por linha)
+            <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
+              <label className="block text-[10px] font-medium uppercase text-zinc-500">
+                Texto / Roteiro (1 legenda por linha)
               </label>
               <textarea
                 rows={4}
                 value={captionScript}
                 onChange={(e) => setCaptionScript(e.target.value)}
-                className="w-full rounded-lg bg-[#181b26] border border-white/10 p-2 text-xs text-zinc-100 outline-none focus:border-cyan-400 resize-none"
-                placeholder="As falas transcritas aparecem aqui, ou digite 1 legenda por linha para sincronizar..."
+                className="w-full rounded-md bg-[#111113] border border-white/[0.08] p-2 text-xs text-zinc-100 outline-none focus:border-[#00d2d3] resize-none"
+                placeholder="Digite ou cole falas (1 por linha) e clique em Sincronizar ou Gerar..."
               />
               <button
                 type="button"
                 disabled={!captionScript.trim()}
                 onClick={handleAutoSegmentScript}
-                className="w-full py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/30 text-cyan-200 font-semibold text-xs transition cursor-pointer disabled:opacity-40"
+                className="w-full py-1.5 rounded-lg bg-[#222226] hover:bg-[#2c2c31] border border-white/[0.08] text-zinc-200 font-medium text-xs transition cursor-pointer disabled:opacity-35"
               >
-                Gerar Legendas a partir do Texto Acima
+                Gerar Legendas do Texto Acima
               </button>
             </div>
           </div>
         )}
 
-        {/* EMOJIS & STICKERS TAB */}
+        {/* EMOJIS TAB */}
         {activeTab === 'emojis' && (
           <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Emojis & Stickers
-            </h2>
+            <h2 className="text-xs font-semibold text-zinc-200">Emojis & Stickers</h2>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={emojiQuery}
                 onChange={(e) => setEmojiQuery(e.target.value)}
-                placeholder="Buscar emoji (fogo, like, seta...)"
-                className="w-full rounded-lg bg-[#181b26] border border-white/10 pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-cyan-400"
+                placeholder="Buscar emoji..."
+                className="w-full rounded-md bg-[#111113] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#00d2d3]"
               />
             </div>
 
@@ -1164,7 +1113,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                 if (items.length === 0) return null;
                 return (
                   <div key={cat.name}>
-                    <div className="text-[10px] font-semibold uppercase text-zinc-500 mb-1.5">
+                    <div className="text-[10px] font-medium uppercase text-zinc-500 mb-1.5">
                       {cat.name}
                     </div>
                     <div className="grid grid-cols-5 gap-1.5">
@@ -1172,9 +1121,9 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                         <button
                           key={it.emoji + it.label}
                           type="button"
-                          title={`Adicionar ${it.label}`}
+                          title={it.label}
                           onClick={() => onAddEmojiClip(it.emoji, it.label)}
-                          className="h-11 rounded-xl bg-[#181b26] hover:bg-[#23283a] border border-white/6 hover:border-cyan-400/50 flex items-center justify-center text-2xl transition hover:scale-105 cursor-pointer"
+                          className="h-10 rounded-lg bg-[#1d1d21] hover:bg-[#2a2a30] border border-white/[0.06] flex items-center justify-center text-xl transition cursor-pointer"
                         >
                           {it.emoji}
                         </button>
@@ -1190,42 +1139,33 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         {/* EFFECTS TAB */}
         {activeTab === 'effects' && (
           <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Efeitos Visuais
-            </h2>
-            <p className="text-[11px] text-zinc-400">
-              Aplique diretamente ao clipe selecionado ou crie uma camada de ajuste de efeito na timeline.
-            </p>
+            <h2 className="text-xs font-semibold text-zinc-200">Efeitos</h2>
             <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
               {EFFECT_PRESETS.map((ef) => (
                 <div
                   key={ef.id}
-                  className="rounded-xl bg-[#181b26] border border-white/8 overflow-hidden"
+                  className="rounded-lg bg-[#1d1d21] border border-white/[0.07] p-2.5 space-y-2"
                 >
-                  <div className={`h-11 bg-gradient-to-r ${ef.gradient} p-2 flex items-end`}>
-                    <span className="text-xs font-extrabold text-white drop-shadow">
-                      {ef.name}
-                    </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100">{ef.name}</span>
+                    <span className={`w-2.5 h-2.5 rounded-full bg-gradient-to-r ${ef.gradient}`} />
                   </div>
-                  <div className="p-2 space-y-2">
-                    <p className="text-[10px] text-zinc-400">{ef.description}</p>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!selectedClip || selectedClip.type === 'audio'}
-                        onClick={() => onApplyEffectPreset(ef.name, ef.effects, false)}
-                        className="flex-1 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 disabled:opacity-35 text-cyan-200 text-[10px] font-semibold transition cursor-pointer"
-                      >
-                        No Clipe
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onApplyEffectPreset(ef.name, ef.effects, true)}
-                        className="flex-1 py-1 rounded-md bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 text-[10px] font-semibold transition cursor-pointer"
-                      >
-                        + Camada Efeito
-                      </button>
-                    </div>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!selectedClip || selectedClip.type === 'audio'}
+                      onClick={() => onApplyEffectPreset(ef.name, ef.effects, false)}
+                      className="flex-1 py-1 rounded bg-[#2a2a30] hover:bg-[#34343c] disabled:opacity-35 text-zinc-200 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      No Clipe
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyEffectPreset(ef.name, ef.effects, true)}
+                      className="flex-1 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      + Camada
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1236,116 +1176,106 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         {/* ANIMATIONS TAB */}
         {activeTab === 'animations' && (
           <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Animações de Camada
-            </h2>
+            <h2 className="text-xs font-semibold text-zinc-200">Animações</h2>
+
             {!selectedClip || selectedClip.type === 'audio' ? (
-              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs text-amber-200">
-                Selecione um vídeo, imagem, texto, legenda ou emoji na timeline para aplicar animações de Entrada, Saída ou Movimento Contínuo.
+              <div className="rounded-lg bg-[#1d1d21] border border-white/[0.07] p-3 text-xs text-zinc-400 leading-relaxed">
+                Selecione uma camada visual (vídeo, imagem, texto, legenda, emoji ou efeito) na timeline para animar.
               </div>
             ) : (
-              <div className="text-[11px] text-cyan-300 bg-cyan-500/10 border border-cyan-500/25 rounded-lg px-2.5 py-1.5 truncate">
-                Editando: <strong>{selectedClip.name}</strong>
-              </div>
+              <>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  Selecionado: <strong className="text-zinc-100">{selectedClip.name}</strong>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 bg-[#111113] p-0.5 rounded-md border border-white/[0.07]">
+                  {(
+                    [
+                      ['in', 'Entrada'],
+                      ['out', 'Saída'],
+                      ['combo', 'Combo'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setAnimSubTab(id)}
+                      className={`py-1 rounded text-[11px] font-medium transition cursor-pointer ${
+                        animSubTab === id
+                          ? 'bg-[#2a2a30] text-[#00d2d3]'
+                          : 'text-zinc-500 hover:text-zinc-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1.5 content-start pr-0.5">
+                  {animSubTab === 'in' &&
+                    IN_ANIMATIONS.map((a) => {
+                      const active = selectedClip.animation.inType === a.id;
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => onUpdateClipAnimation(selectedClip.id, { inType: a.id })}
+                          className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-[#00d2d3]/15 border-[#00d2d3] text-white'
+                              : 'bg-[#1d1d21] border-white/[0.06] hover:border-white/20 text-zinc-300'
+                          }`}
+                        >
+                          <div className="text-[11px] font-medium truncate">{a.label}</div>
+                        </button>
+                      );
+                    })}
+
+                  {animSubTab === 'out' &&
+                    OUT_ANIMATIONS.map((a) => {
+                      const active = selectedClip.animation.outType === a.id;
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => onUpdateClipAnimation(selectedClip.id, { outType: a.id })}
+                          className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-[#00d2d3]/15 border-[#00d2d3] text-white'
+                              : 'bg-[#1d1d21] border-white/[0.06] hover:border-white/20 text-zinc-300'
+                          }`}
+                        >
+                          <div className="text-[11px] font-medium truncate">{a.label}</div>
+                        </button>
+                      );
+                    })}
+
+                  {animSubTab === 'combo' &&
+                    COMBO_ANIMATIONS.map((a) => {
+                      const active = selectedClip.animation.comboType === a.id;
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateClipAnimation(selectedClip.id, { comboType: a.id })
+                          }
+                          className={`px-2 py-2 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-[#00d2d3]/15 border-[#00d2d3] text-white'
+                              : 'bg-[#1d1d21] border-white/[0.06] hover:border-white/20 text-zinc-300'
+                          }`}
+                        >
+                          <div className="text-[11px] font-medium truncate">{a.label}</div>
+                        </button>
+                      );
+                    })}
+                </div>
+              </>
             )}
-
-            <div className="grid grid-cols-3 gap-1 bg-[#0e1017] p-1 rounded-lg">
-              {(
-                [
-                  ['in', 'Entrada'],
-                  ['out', 'Saída'],
-                  ['combo', 'Objetos/Loop'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setAnimSubTab(id)}
-                  className={`py-1.5 rounded-md text-[11px] font-semibold transition ${
-                    animSubTab === id
-                      ? 'bg-cyan-500/20 text-cyan-300'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1.5 content-start pr-0.5">
-              {animSubTab === 'in' &&
-                IN_ANIMATIONS.map((anim) => {
-                  const active = selectedClip?.animation.inType === anim.id;
-                  return (
-                    <button
-                      key={anim.id}
-                      type="button"
-                      disabled={!selectedClip || selectedClip.type === 'audio'}
-                      onClick={() =>
-                        selectedClip && onUpdateClipAnimation(selectedClip.id, { inType: anim.id })
-                      }
-                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-40 ${
-                        active
-                          ? 'bg-cyan-500/20 border-cyan-400 text-white'
-                          : 'bg-[#181b26] border-white/8 hover:border-white/25 text-zinc-300'
-                      }`}
-                    >
-                      <div className="text-lg mb-1">{anim.badge}</div>
-                      <div className="text-[11px] font-semibold leading-tight">{anim.label}</div>
-                    </button>
-                  );
-                })}
-
-              {animSubTab === 'out' &&
-                OUT_ANIMATIONS.map((anim) => {
-                  const active = selectedClip?.animation.outType === anim.id;
-                  return (
-                    <button
-                      key={anim.id}
-                      type="button"
-                      disabled={!selectedClip || selectedClip.type === 'audio'}
-                      onClick={() =>
-                        selectedClip && onUpdateClipAnimation(selectedClip.id, { outType: anim.id })
-                      }
-                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-40 ${
-                        active
-                          ? 'bg-indigo-500/20 border-indigo-400 text-white'
-                          : 'bg-[#181b26] border-white/8 hover:border-white/25 text-zinc-300'
-                      }`}
-                    >
-                      <div className="text-lg mb-1">{anim.badge}</div>
-                      <div className="text-[11px] font-semibold leading-tight">{anim.label}</div>
-                    </button>
-                  );
-                })}
-
-              {animSubTab === 'combo' &&
-                COMBO_ANIMATIONS.map((anim) => {
-                  const active = selectedClip?.animation.comboType === anim.id;
-                  return (
-                    <button
-                      key={anim.id}
-                      type="button"
-                      disabled={!selectedClip || selectedClip.type === 'audio'}
-                      onClick={() =>
-                        selectedClip &&
-                        onUpdateClipAnimation(selectedClip.id, { comboType: anim.id })
-                      }
-                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-40 ${
-                        active
-                          ? 'bg-pink-500/20 border-pink-400 text-white'
-                          : 'bg-[#181b26] border-white/8 hover:border-white/25 text-zinc-300'
-                      }`}
-                    >
-                      <div className="text-lg mb-1">{anim.badge}</div>
-                      <div className="text-[11px] font-semibold leading-tight">{anim.label}</div>
-                    </button>
-                  );
-                })}
-            </div>
           </div>
         )}
       </div>
     </aside>
   );
-};
+});

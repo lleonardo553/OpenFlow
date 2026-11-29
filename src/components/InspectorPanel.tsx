@@ -58,7 +58,7 @@ const PROPERTY_LABELS: Record<AnimatableProperty, string> = {
   volume: 'Volume (%)',
 };
 
-export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   clip,
   currentTime,
   onUpdateClip,
@@ -105,13 +105,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   if (!clip) {
     return (
-      <aside className="w-[310px] shrink-0 bg-[#12141c] border-l border-white/8 flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-12 h-12 rounded-2xl bg-[#181b26] border border-white/8 flex items-center justify-center mb-3">
-          <Film className="w-5 h-5 text-zinc-500" />
+      <aside className="w-[300px] shrink-0 bg-[#161618] border-l border-white/[0.07] flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-10 h-10 rounded-lg bg-[#1f1f23] border border-white/[0.07] flex items-center justify-center mb-3">
+          <Film className="w-4 h-4 text-zinc-500" />
         </div>
-        <h3 className="text-xs font-bold text-zinc-300">Nenhuma Camada Selecionada</h3>
+        <h3 className="text-xs font-semibold text-zinc-300">Detalhes</h3>
         <p className="text-[11px] text-zinc-500 mt-1.5 leading-relaxed">
-          Clique em qualquer clipe na timeline ou diretamente na tela de prévia para ajustar Transformação, Keyframes, Recorte, Chroma Key Avançado, Animações, Efeitos e Áudio.
+          Selecione um clipe na timeline ou na tela de visualização para ajustar Transformação, Keyframes, Recorte, Chroma Key, Animações, Efeitos e Áudio.
         </p>
       </aside>
     );
@@ -256,12 +256,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   };
 
   return (
-    <aside className="w-[310px] shrink-0 bg-[#12141c] border-l border-white/8 flex flex-col overflow-hidden">
+    <aside className="w-[300px] shrink-0 bg-[#161618] border-l border-white/[0.07] flex flex-col overflow-hidden">
       {/* Clip Title Header */}
-      <div className="px-3 py-2.5 border-b border-white/8 bg-[#0f1118] flex items-center justify-between gap-2">
+      <div className="px-3 py-2 border-b border-white/[0.06] bg-[#141416] flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-cyan-400 font-bold">
-            Propriedades · {clip.type}
+          <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+            {clip.type}
           </div>
           <input
             type="text"
@@ -269,7 +269,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onChange={(e) =>
               onUpdateClip(clip.id, (c) => ({ ...c, name: e.target.value }))
             }
-            className="w-full bg-transparent text-xs font-semibold text-white outline-none focus:text-cyan-200 truncate"
+            className="w-full bg-transparent text-xs font-semibold text-zinc-100 outline-none focus:text-[#00d2d3] truncate"
           />
         </div>
         <span className="text-[10px] font-mono text-zinc-500 shrink-0">
@@ -278,7 +278,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
 
       {/* Contextual Tabs */}
-      <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-white/8 bg-[#0e1017] overflow-x-auto">
+      <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-white/[0.06] bg-[#141416] overflow-x-auto">
         {availableTabs.map((t) => {
           const Icon = t.icon;
           const active = effectiveTab === t.id;
@@ -287,10 +287,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold shrink-0 transition cursor-pointer ${
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium shrink-0 transition cursor-pointer ${
                 active
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-                  : 'text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent'
+                  ? 'bg-[#26262c] text-[#00d2d3]'
+                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05]'
               }`}
             >
               <Icon className="w-3 h-3" />
@@ -1188,4 +1188,4 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
     </aside>
   );
-};
+});
