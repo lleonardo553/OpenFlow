@@ -8,11 +8,13 @@ import {
   Eye,
   EyeOff,
   Film,
+  GripVertical,
   Layers,
   Lock,
   Magnet,
   Maximize,
   MousePointer2,
+  MousePointerClick,
   Music,
   Plus,
   Scissors,
@@ -21,6 +23,7 @@ import {
   Unlock,
   Volume2,
   VolumeX,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -45,6 +48,7 @@ export interface TimelineMarker {
 }
 
 interface TimelinePanelProps {
+  height: number;
   tracks: TimelineTrack[];
   clips: TimelineClip[];
   assets: MediaAsset[];
@@ -62,6 +66,9 @@ interface TimelinePanelProps {
   markers: TimelineMarker[];
   onAddMarker: () => void;
   onRemoveMarker: (id: string) => void;
+  placementAsset: MediaAsset | null;
+  onCancelPlacement: () => void;
+  onDropAssetAt: (asset: MediaAsset, trackId: string | 'NEW_TRACK', time: number) => void;
   onSelectClip: (clipId: string | null) => void;
   onSeek: (time: number) => void;
   onSplitAtPlayhead: () => void;
@@ -73,6 +80,7 @@ interface TimelinePanelProps {
   onUpdateTrack: (trackId: string, patch: Partial<TimelineTrack>) => void;
   onDeleteTrack: (trackId: string) => void;
   onMoveTrack: (trackId: string, dir: 'up' | 'down') => void;
+  onReorderTracks: (sourceTrackId: string, targetTrackId: string) => void;
   onUpdateClip: (clipId: string, updater: (c: TimelineClip) => TimelineClip) => void;
 }
 
@@ -98,6 +106,7 @@ function getClipColors(type: TimelineClip['type']): string {
 }
 
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
+  height,
   tracks,
   clips,
   assets,
@@ -115,6 +124,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   markers,
   onAddMarker,
   onRemoveMarker,
+  placementAsset,
+  onCancelPlacement,
+  onDropAssetAt,
   onSelectClip,
   onSeek,
   onSplitAtPlayhead,
@@ -126,12 +138,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onUpdateTrack,
   onDeleteTrack,
   onMoveTrack,
+  onReorderTracks,
   onUpdateClip,
 }) => {
   const [layerQuery, setLayerQuery] = useState('');
   const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const trackHeadersScrollRef = useRef<HTMLDivElement>(null);
   const trackRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
+  // Track Drag-and-Drop Reorder State
+  const [draggingTrackId, setDraggingTrackId] = useState<string | null>(null);
+  const [dragOverTrackId, setDragOverTrackId] = useState<string | null>(null);
+
+  // Clip Move / Trim State (tracks target layer smoothly!)
   const [dragOp, setDragOp] = useState<{
     mode: 'move' | 'trim-left' | 'trim-right';
     clipId: string;
@@ -141,6 +160,16 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     origTrimStart: number;
     origTrackId: string;
   } | null>(null);
+  const [clipHoverTrackId, setClipHoverTrackId] = useState<string | null>(null);
+  const currentTargetTrackRef = useRef<string | null>(null);
+
+  // Mouse Placement Ghost (works for BOTH "Onde está o mouse" click-mode AND drag-from-MediaDock!)
+  const [hoverGhost, setHoverGhost] = useState<{
+    trackId: string;
+    time: number;
+    duration: number;
+    label: string;
+  } | null>(null);
 
   const [scrubbing, setScrubbing] = useState(false);
 
@@ -149,6 +178,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     assets.forEach((a) => map.set(a.id, a));
     return map;
   }, [assets]);
+
+  // Cancel mouse placement mode on Escape
+  useEffect(() => {
+    if (!placementAsset) {
+      setHoverGhost(null);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancelPlacement();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [placementAsset, onCancelPlacement]);
 
   useEffect(() => {
     if (highlightedTrackId) {
@@ -204,6 +246,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS, x / pxPerSec));
   };
 
+  // Sync vertical scroll between lanes and track headers
+  const handleLanesScroll = () => {
+    if (timelineScrollRef.current && trackHeadersScrollRef.current) {
+      trackHeadersScrollRef.current.scrollTop = timelineScrollRef.current.scrollTop;
+    }
+  };
+
+  const handleHeadersScroll = () => {
+    if (timelineScrollRef.current && trackHeadersScrollRef.current) {
+      timelineScrollRef.current.scrollTop = trackHeadersScrollRef.current.scrollTop;
+    }
+  };
+
   useEffect(() => {
     if (!scrubbing) return;
     const onMove = (e: MouseEvent) => {
@@ -218,6 +273,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     };
   }, [scrubbing, pxPerSec]);
 
+  // Smooth Clip Dragging (Horizontal across timeline + Vertical across ANY compatible layer!)
   useEffect(() => {
     if (!dragOp) return;
 
@@ -243,7 +299,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         const rawStart = Math.max(0, dragOp.origStart + dtSec);
         const snapped = snapTime(rawStart, dragOp.clipId);
 
-        let targetTrackId = dragOp.origTrackId;
+        let targetTrackId = currentTargetTrackRef.current || dragOp.origTrackId;
         const draggedClip = clips.find((c) => c.id === dragOp.clipId);
         if (draggedClip) {
           const wantedCat: TrackCategory = draggedClip.type === 'audio' ? 'audio' : 'visual';
@@ -254,10 +310,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             const r = el.getBoundingClientRect();
             if (e.clientY >= r.top && e.clientY <= r.bottom) {
               targetTrackId = tr.id;
+              currentTargetTrackRef.current = tr.id;
               break;
             }
           }
         }
+        setClipHoverTrackId(targetTrackId);
 
         onUpdateClip(dragOp.clipId, (c) => ({
           ...c,
@@ -294,7 +352,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       }
     };
 
-    const onUp = () => setDragOp(null);
+    const onUp = () => {
+      setDragOp(null);
+      setClipHoverTrackId(null);
+      currentTargetTrackRef.current = null;
+    };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
@@ -305,8 +367,48 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
   const canAddMoreLayers = tracks.length < MAX_LAYERS;
 
+  const isTrackCompatibleWithAsset = (track: TimelineTrack, asset: MediaAsset) => {
+    const wanted: TrackCategory = asset.type === 'audio' ? 'audio' : 'visual';
+    return track.category === wanted && !track.locked;
+  };
+
   return (
-    <section className="h-[295px] shrink-0 bg-[#0e1017] border-t border-white/10 flex flex-col overflow-hidden">
+    <section
+      style={{ height }}
+      className="shrink-0 bg-[#0e1017] border-t border-white/10 flex flex-col overflow-hidden"
+    >
+      {/* Active Mouse Placement Mode Banner ("Onde está o mouse") */}
+      {placementAsset && (
+        <div className="h-9 shrink-0 px-3 bg-cyan-500/20 border-b border-cyan-400/50 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-cyan-100 font-semibold truncate">
+            <MousePointerClick className="w-4 h-4 text-cyan-300 shrink-0 animate-pulse" />
+            <span className="truncate">
+              <strong>Modo Posicionar com Mouse:</strong> clique na camada e instante da timeline onde deseja soltar{' '}
+              <span className="text-cyan-300">"{placementAsset.name}"</span>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {canAddMoreLayers && (
+              <button
+                type="button"
+                onClick={() => onDropAssetAt(placementAsset, 'NEW_TRACK', currentTime)}
+                className="px-2.5 py-1 rounded-md bg-indigo-500 hover:bg-indigo-400 text-white text-[11px] font-bold transition cursor-pointer"
+              >
+                + Soltar em Nova Camada
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCancelPlacement}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/40 hover:bg-black/60 text-zinc-200 text-[11px] transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              Cancelar (Esc)
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Timeline Toolbar (CapCut PC Tools) */}
       <div className="h-10 shrink-0 px-3 border-b border-white/8 bg-[#12151f] flex items-center justify-between gap-2 overflow-x-auto">
         <div className="flex items-center gap-1 shrink-0">
@@ -495,24 +597,70 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
       {/* Main Timeline Grid */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Track Headers */}
-        <div className="w-52 shrink-0 bg-[#11141d] border-r border-white/10 flex flex-col overflow-hidden">
+        {/* Track Headers (with Drag-and-Drop Reorder between layers!) */}
+        <div className="w-56 shrink-0 bg-[#11141d] border-r border-white/10 flex flex-col overflow-hidden">
           <div className="h-7 shrink-0 border-b border-white/8 px-2.5 flex items-center justify-between text-[10px] font-semibold uppercase text-zinc-500">
-            <span>Camadas (Z-Order)</span>
-            <span>Máx. 30</span>
+            <span>Arraste ⋮⋮ para mover camadas</span>
+            <span>{tracks.length}/30</span>
           </div>
-          <div className="flex-1 overflow-y-auto divide-y divide-white/6">
+          <div
+            ref={trackHeadersScrollRef}
+            onScroll={handleHeadersScroll}
+            className="flex-1 overflow-y-auto divide-y divide-white/6"
+          >
             {visibleTracks.map((track, idx) => {
-              const isHighlighted = highlightedTrackId === track.id;
+              const isHighlighted =
+                highlightedTrackId === track.id || clipHoverTrackId === track.id;
+              const isDropTarget =
+                dragOverTrackId === track.id && draggingTrackId !== track.id;
+
               return (
                 <div
                   key={track.id}
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggingTrackId(track.id);
+                    e.dataTransfer.setData('application/x-openflow-track-id', track.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragOver={(e) => {
+                    if (draggingTrackId) {
+                      e.preventDefault();
+                      setDragOverTrackId(track.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTrackId === track.id) setDragOverTrackId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const srcId =
+                      draggingTrackId ||
+                      e.dataTransfer.getData('application/x-openflow-track-id');
+                    if (srcId && srcId !== track.id) {
+                      onReorderTracks(srcId, track.id);
+                    }
+                    setDraggingTrackId(null);
+                    setDragOverTrackId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingTrackId(null);
+                    setDragOverTrackId(null);
+                  }}
                   style={{ height: track.height }}
-                  className={`px-2 flex items-center justify-between gap-1.5 transition ${
+                  className={`px-1.5 flex items-center justify-between gap-1 transition relative ${
+                    draggingTrackId === track.id ? 'opacity-45 bg-cyan-500/10' : ''
+                  } ${isDropTarget ? 'border-t-2 border-t-cyan-400 bg-cyan-500/15' : ''} ${
                     isHighlighted ? 'bg-cyan-500/20' : 'hover:bg-white/4'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-1 min-w-0 flex-1">
+                    <span
+                      title="Arraste para reordenar esta camada acima ou abaixo das outras"
+                      className="text-zinc-500 hover:text-cyan-300 cursor-grab active:cursor-grabbing shrink-0"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
                     <span
                       className={`w-5 h-5 rounded text-[9px] font-bold flex items-center justify-center shrink-0 ${
                         track.category === 'audio'
@@ -617,6 +765,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         {/* Right Scrollable Ruler + Tracks Area */}
         <div
           ref={timelineScrollRef}
+          onScroll={handleLanesScroll}
+          onMouseLeave={() => {
+            if (placementAsset) setHoverGhost(null);
+          }}
           className="flex-1 overflow-auto relative bg-[#0b0d13]"
         >
           <div style={{ width: totalWidthPx }} className="relative min-h-full">
@@ -640,7 +792,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 </div>
               ))}
 
-              {/* Timeline Markers (M) */}
               {markers.map((m) => (
                 <button
                   key={m.id}
@@ -664,7 +815,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             <div className="divide-y divide-white/6 relative">
               {visibleTracks.map((track) => {
                 const trackClips = clips.filter((c) => c.trackId === track.id);
-                const isHighlighted = highlightedTrackId === track.id;
+                const isHighlighted =
+                  highlightedTrackId === track.id || clipHoverTrackId === track.id;
+                const isPlacementTarget =
+                  placementAsset && isTrackCompatibleWithAsset(track, placementAsset);
 
                 return (
                   <div
@@ -674,15 +828,85 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                       else trackRefs.current.delete(track.id);
                     }}
                     style={{ height: track.height }}
+                    onMouseMove={(e) => {
+                      if (placementAsset && isPlacementTarget) {
+                        const t = clientXToTime(e.clientX);
+                        setHoverGhost({
+                          trackId: track.id,
+                          time: t,
+                          duration: placementAsset.duration,
+                          label: placementAsset.name,
+                        });
+                      }
+                    }}
                     onClick={(e) => {
+                      if (placementAsset) {
+                        if (isPlacementTarget) {
+                          const t = clientXToTime(e.clientX);
+                          onDropAssetAt(placementAsset, track.id, t);
+                          setHoverGhost(null);
+                        }
+                        return;
+                      }
                       if (e.target === e.currentTarget) {
                         onSelectClip(null);
                       }
                     }}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer.types.includes('application/x-openflow-asset-id')) {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        const t = clientXToTime(e.clientX);
+                        setHoverGhost({
+                          trackId: track.id,
+                          time: t,
+                          duration: 4,
+                          label: 'Soltar arquivo aqui',
+                        });
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (!placementAsset && hoverGhost?.trackId === track.id) {
+                        setHoverGhost(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      const assetId = e.dataTransfer.getData('application/x-openflow-asset-id');
+                      if (assetId) {
+                        e.preventDefault();
+                        setHoverGhost(null);
+                        const droppedAsset = assetsById.get(assetId);
+                        if (droppedAsset) {
+                          const t = clientXToTime(e.clientX);
+                          if (isTrackCompatibleWithAsset(track, droppedAsset)) {
+                            onDropAssetAt(droppedAsset, track.id, t);
+                          } else {
+                            onDropAssetAt(droppedAsset, 'NEW_TRACK', t);
+                          }
+                        }
+                      }
+                    }}
                     className={`relative transition ${
                       track.locked ? 'opacity-65' : ''
-                    } ${isHighlighted ? 'bg-cyan-500/10' : ''}`}
+                    } ${isHighlighted ? 'bg-cyan-500/15' : ''} ${
+                      isPlacementTarget ? 'cursor-crosshair hover:bg-cyan-500/10' : ''
+                    }`}
                   >
+                    {/* Live Mouse Ghost Preview when placing/dragging an asset */}
+                    {hoverGhost && hoverGhost.trackId === track.id && (
+                      <div
+                        style={{
+                          left: hoverGhost.time * pxPerSec,
+                          width: Math.max(24, hoverGhost.duration * pxPerSec),
+                          top: 4,
+                          bottom: 4,
+                        }}
+                        className="absolute rounded-lg border-2 border-dashed border-cyan-300 bg-cyan-400/25 pointer-events-none z-20 px-2 py-0.5 flex items-center text-[10px] font-bold text-cyan-100 truncate"
+                      >
+                        {hoverGhost.label} ({formatShortTime(hoverGhost.time)})
+                      </div>
+                    )}
+
                     {trackClips.map((clip) => {
                       const leftPx = clip.startTime * pxPerSec;
                       const widthPx = Math.max(18, clip.duration * pxPerSec);
@@ -704,17 +928,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             bottom: 4,
                           }}
                           onMouseDown={(e) => {
+                            if (placementAsset) return; // let click fall through to place asset
                             e.stopPropagation();
                             onSelectClip(clip.id);
                             if (track.locked) return;
 
-                            // Blade tool (B): click anywhere inside clip to split it instantly!
                             if (activeTool === 'blade') {
                               const clickTime = clientXToTime(e.clientX);
                               onSplitClipAtTime(clip.id, clickTime);
                               return;
                             }
 
+                            currentTargetTrackRef.current = clip.trackId;
+                            setClipHoverTrackId(clip.trackId);
                             setDragOp({
                               mode: 'move',
                               clipId: clip.id,
@@ -726,7 +952,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             });
                           }}
                           className={`absolute rounded-lg border overflow-hidden select-none group transition-shadow ${
-                            activeTool === 'blade'
+                            placementAsset
+                              ? 'pointer-events-none opacity-75'
+                              : activeTool === 'blade'
                               ? 'cursor-crosshair'
                               : 'cursor-grab active:cursor-grabbing'
                           } ${getClipColors(clip.type)} ${
@@ -778,7 +1006,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             />
                           ))}
 
-                          {!track.locked && activeTool === 'select' && (
+                          {!track.locked && activeTool === 'select' && !placementAsset && (
                             <>
                               <div
                                 onMouseDown={(e) => {

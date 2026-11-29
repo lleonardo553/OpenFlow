@@ -58,6 +58,7 @@ import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ExportModal } from './components/ExportModal';
 import { ProjectHubModal } from './components/ProjectHubModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { AddToTimelineModal } from './components/AddToTimelineModal';
 
 interface HistorySnapshot {
   tracks: TimelineTrack[];
@@ -138,6 +139,11 @@ export function App() {
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showProjectSettingsModal, setShowProjectSettingsModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [pendingAddAsset, setPendingAddAsset] = useState<MediaAsset | null>(null);
+  const [placementAsset, setPlacementAsset] = useState<MediaAsset | null>(null);
+  const [mediaDockWidth, setMediaDockWidth] = useState(400);
+  const [timelineHeight, setTimelineHeight] = useState(305);
+  const [resizingPanel, setResizingPanel] = useState<'media' | 'timeline' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Undo / Redo Stacks
@@ -932,6 +938,7 @@ export function App() {
   };
 
   const handleMoveTrack = (trackId: string, dir: 'up' | 'down') => {
+    pushHistory();
     setTracks((prev) => {
       const idx = prev.findIndex((t) => t.id === trackId);
       if (idx === -1) return prev;
@@ -943,6 +950,98 @@ export function App() {
       return next;
     });
   };
+
+  // Drag & Drop Reorder Tracks between themselves
+  const handleReorderTracks = useCallback(
+    (sourceTrackId: string, targetTrackId: string) => {
+      if (sourceTrackId === targetTrackId) return;
+      pushHistory();
+      setTracks((prev) => {
+        const srcIdx = prev.findIndex((t) => t.id === sourceTrackId);
+        const dstIdx = prev.findIndex((t) => t.id === targetTrackId);
+        if (srcIdx === -1 || dstIdx === -1) return prev;
+        const next = prev.slice();
+        const [moved] = next.splice(srcIdx, 1);
+        next.splice(dstIdx, 0, moved);
+        return next;
+      });
+      showToast('Ordem das camadas atualizada!');
+    },
+    [pushHistory, showToast]
+  );
+
+  // Drop or Place an imported asset at an explicit track (or brand new layer) and timestamp
+  const handleDropAssetAt = useCallback(
+    (asset: MediaAsset, trackId: string | 'NEW_TRACK', time: number) => {
+      pushHistory();
+      let resolvedTrackId = trackId;
+
+      if (trackId === 'NEW_TRACK') {
+        if (tracks.length >= MAX_LAYERS) {
+          showToast(`Limite máximo de ${MAX_LAYERS} camadas atingido!`);
+          setPlacementAsset(null);
+          return;
+        }
+        const cat: TrackCategory = asset.type === 'audio' ? 'audio' : 'visual';
+        const countOfCat = tracks.filter((t) => t.category === cat).length + 1;
+        const newTrack: TimelineTrack = {
+          id: generateId('trk'),
+          name: cat === 'audio' ? `Camada Áudio ${countOfCat}` : `Camada ${asset.name.slice(0, 14)}`,
+          category: cat,
+          muted: false,
+          hidden: false,
+          locked: false,
+          solo: false,
+          height: 46,
+        };
+        setTracks((prev) => (cat === 'audio' ? [...prev, newTrack] : [newTrack, ...prev]));
+        resolvedTrackId = newTrack.id;
+      }
+
+      const safeStart = Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS - 0.5, time));
+      const dur = Math.min(MAX_EXPORT_DURATION_SECONDS - safeStart, Math.max(0.5, asset.duration));
+      const newClip = createBaseClip({
+        trackId: resolvedTrackId,
+        name: asset.name,
+        type: asset.type,
+        assetId: asset.id,
+        startTime: Number(safeStart.toFixed(2)),
+        duration: Number(dur.toFixed(2)),
+        sourceDuration: asset.duration,
+      });
+
+      setClips((prev) => [...prev, newClip]);
+      setSelectedClipId(newClip.id);
+      setPlacementAsset(null);
+      showToast(
+        trackId === 'NEW_TRACK'
+          ? `"${asset.name}" adicionado em uma nova camada!`
+          : `"${asset.name}" posicionado em ${safeStart.toFixed(1)}s!`
+      );
+    },
+    [pushHistory, tracks, showToast]
+  );
+
+  // Panel resize mouse listeners (Media Dock width & Timeline height)
+  useEffect(() => {
+    if (!resizingPanel) return;
+    const onMove = (e: MouseEvent) => {
+      if (resizingPanel === 'media') {
+        const nextW = Math.max(300, Math.min(680, e.clientX));
+        setMediaDockWidth(nextW);
+      } else if (resizingPanel === 'timeline') {
+        const nextH = Math.max(200, Math.min(520, window.innerHeight - e.clientY));
+        setTimelineHeight(nextH);
+      }
+    };
+    const onUp = () => setResizingPanel(null);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [resizingPanel]);
 
   // Full CapCut Desktop PC Keyboard Shortcuts Engine
   useEffect(() => {
@@ -1198,19 +1297,24 @@ export function App() {
         trackCount={tracks.length}
       />
 
-      {/* Upper 3-Column Studio Area */}
+      {/* Upper 3-Column Studio Area with Resizable Media Panel */}
       <main className="flex-1 flex min-h-0 overflow-hidden">
         <MediaDock
+          width={mediaDockWidth}
+          isExpanded={mediaDockWidth >= 520}
+          onToggleExpand={() =>
+            setMediaDockWidth((w) => (w >= 520 ? 400 : 580))
+          }
           activeTab={dockTab}
           onChangeTab={setDockTab}
           assets={assets}
           onImportFiles={handleImportFiles}
           onRemoveAsset={(id) => setAssets((prev) => prev.filter((a) => a.id !== id))}
-          onAddAssetToTimeline={handleAddAssetToTimeline}
+          onRequestAddAssetToTimeline={(asset) => setPendingAddAsset(asset)}
           onLoadDemoProject={loadDemoProject}
-          onAddSynthAsset={(asset, addNow) => {
+          onAddSynthAsset={(asset, requestPlacement) => {
             setAssets((prev) => [asset, ...prev]);
-            if (addNow) handleAddAssetToTimeline(asset);
+            if (requestPlacement) setPendingAddAsset(asset);
           }}
           onAddTextClip={handleAddTextClip}
           onAddEmojiClip={handleAddEmojiClip}
@@ -1219,6 +1323,17 @@ export function App() {
           selectedClip={selectedClip}
           onUpdateClipAnimation={handleUpdateClipAnimation}
           currentTime={currentTime}
+        />
+
+        {/* Drag Handle to Resize Media Library Width */}
+        <div
+          onMouseDown={() => setResizingPanel('media')}
+          title="Arraste para aumentar ou diminuir a área de arquivos importados"
+          className={`w-1.5 shrink-0 cursor-col-resize transition ${
+            resizingPanel === 'media'
+              ? 'bg-cyan-400'
+              : 'bg-transparent hover:bg-cyan-400/50'
+          }`}
         />
 
         <PreviewPlayer
@@ -1252,8 +1367,20 @@ export function App() {
         />
       </main>
 
+      {/* Drag Handle to Resize Timeline Height */}
+      <div
+        onMouseDown={() => setResizingPanel('timeline')}
+        title="Arraste para aumentar ou diminuir a altura da Timeline"
+        className={`h-1.5 shrink-0 cursor-row-resize transition ${
+          resizingPanel === 'timeline'
+            ? 'bg-cyan-400'
+            : 'bg-transparent hover:bg-cyan-400/50'
+        }`}
+      />
+
       {/* Bottom Multi-Track Timeline */}
       <TimelinePanel
+        height={timelineHeight}
         tracks={tracks}
         clips={clips}
         assets={assets}
@@ -1271,6 +1398,9 @@ export function App() {
         markers={markers}
         onAddMarker={handleAddMarker}
         onRemoveMarker={(id) => setMarkers((prev) => prev.filter((m) => m.id !== id))}
+        placementAsset={placementAsset}
+        onCancelPlacement={() => setPlacementAsset(null)}
+        onDropAssetAt={handleDropAssetAt}
         onSelectClip={setSelectedClipId}
         onSeek={(t) => setCurrentTime(Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS, t)))}
         onSplitAtPlayhead={handleSplitAtPlayhead}
@@ -1282,7 +1412,28 @@ export function App() {
         onUpdateTrack={handleUpdateTrack}
         onDeleteTrack={handleDeleteTrack}
         onMoveTrack={handleMoveTrack}
+        onReorderTracks={handleReorderTracks}
         onUpdateClip={handleUpdateClip}
+      />
+
+      {/* Ask Where to Place Imported File on Timeline (Mouse Position vs New Layer vs Track) */}
+      <AddToTimelineModal
+        asset={pendingAddAsset}
+        tracks={tracks}
+        currentTime={currentTime}
+        onClose={() => setPendingAddAsset(null)}
+        onPlaceAtMouse={(asset) => {
+          setPlacementAsset(asset);
+          showToast(
+            `Mova o mouse na timeline e clique onde deseja colocar "${asset.name}" (Esc para cancelar)`
+          );
+        }}
+        onPlaceInNewLayer={(asset, atPlayhead) =>
+          handleDropAssetAt(asset, 'NEW_TRACK', atPlayhead ? currentTime : 0)
+        }
+        onPlaceInTrackAtPlayhead={(asset, trackId) =>
+          handleDropAssetAt(asset, trackId, currentTime)
+        }
       />
 
       {/* Toast Notification */}
@@ -1326,7 +1477,7 @@ export function App() {
           setSelectedClipId(clipId);
           setCurrentTime(jumpToTime);
         }}
-        onAddAssetToTimeline={handleAddAssetToTimeline}
+        onAddAssetToTimeline={(asset) => setPendingAddAsset(asset)}
         onHighlightTrack={(trackId) => {
           setHighlightedTrackId(trackId);
           window.setTimeout(() => setHighlightedTrackId(null), 2600);

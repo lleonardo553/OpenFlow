@@ -1,16 +1,20 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   FileAudio,
-  FileImage,
   FileVideo,
   FolderOpen,
+  LayoutGrid,
+  List,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   Music,
   Plus,
   Search,
   Smile,
   Sparkles,
+  Square,
   Subtitles,
   Trash2,
   Type,
@@ -49,14 +53,17 @@ export type DockTab =
   | 'animations';
 
 interface MediaDockProps {
+  width: number;
+  isExpanded: boolean;
+  onToggleExpand: () => void;
   activeTab: DockTab;
   onChangeTab: (tab: DockTab) => void;
   assets: MediaAsset[];
   onImportFiles: (files: FileList | File[]) => void;
   onRemoveAsset: (assetId: string) => void;
-  onAddAssetToTimeline: (asset: MediaAsset) => void;
+  onRequestAddAssetToTimeline: (asset: MediaAsset) => void;
   onLoadDemoProject: () => void;
-  onAddSynthAsset: (asset: MediaAsset, addToTimeline?: boolean) => void;
+  onAddSynthAsset: (asset: MediaAsset, requestPlacement?: boolean) => void;
   onAddTextClip: (name: string, style: Partial<TextStyle>) => void;
   onAddEmojiClip: (emoji: string, label: string) => void;
   onApplyEffectPreset: (name: string, effects: Partial<EffectsSettings>, asLayer: boolean) => void;
@@ -84,12 +91,15 @@ const TABS: { id: DockTab; label: string; icon: React.ComponentType<{ className?
 ];
 
 export const MediaDock: React.FC<MediaDockProps> = ({
+  width,
+  isExpanded,
+  onToggleExpand,
   activeTab,
   onChangeTab,
   assets,
   onImportFiles,
   onRemoveAsset,
-  onAddAssetToTimeline,
+  onRequestAddAssetToTimeline,
   onLoadDemoProject,
   onAddSynthAsset,
   onAddTextClip,
@@ -103,6 +113,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [mediaQuery, setMediaQuery] = useState('');
   const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'video' | 'audio' | 'image'>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'large' | 'list'>('large');
   const [emojiQuery, setEmojiQuery] = useState('');
   const [animSubTab, setAnimSubTab] = useState<'in' | 'out' | 'combo'>('in');
   const [dragOver, setDragOver] = useState(false);
@@ -129,7 +140,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
 
   const audioAssets = useMemo(() => assets.filter((a) => a.type === 'audio'), [assets]);
 
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDropFiles = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
@@ -137,7 +148,11 @@ export const MediaDock: React.FC<MediaDockProps> = ({
     }
   };
 
-  // Auto-generate timed captions from script OR audio waveform peaks
+  const handleAssetDragStart = (e: React.DragEvent, asset: MediaAsset) => {
+    e.dataTransfer.setData('application/x-openflow-asset-id', asset.id);
+    e.dataTransfer.effectAllowed = 'copy';
+  };
+
   const handleAutoSegmentScript = () => {
     const lines = captionScript
       .split('\n')
@@ -159,7 +174,9 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   };
 
   const handleAutoAnalyzeAudioTrack = () => {
-    const targetAsset = assets.find((a) => (a.type === 'video' || a.type === 'audio') && a.waveform && a.waveform.length > 0);
+    const targetAsset = assets.find(
+      (a) => (a.type === 'video' || a.type === 'audio') && a.waveform && a.waveform.length > 0
+    );
     const samplePhrases = [
       'Atenção para esse detalhe incrível!',
       'Editando com OpenFlow 1.0 no PC',
@@ -275,9 +292,12 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   };
 
   return (
-    <aside className="w-[310px] shrink-0 bg-[#12141c] border-r border-white/8 flex overflow-hidden">
+    <aside
+      style={{ width }}
+      className="shrink-0 bg-[#12141c] border-r border-white/8 flex overflow-hidden"
+    >
       {/* Vertical Icon Rail (CapCut style) */}
-      <nav className="w-16 shrink-0 bg-[#0e1017] border-r border-white/8 flex flex-col items-center py-2 gap-1">
+      <nav className="w-15 shrink-0 bg-[#0e1017] border-r border-white/8 flex flex-col items-center py-2 gap-1">
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -286,7 +306,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               key={t.id}
               type="button"
               onClick={() => onChangeTab(t.id)}
-              className={`w-13 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+              className={`w-12 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
                 active
                   ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
                   : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/5 border border-transparent'
@@ -301,36 +321,95 @@ export const MediaDock: React.FC<MediaDockProps> = ({
 
       {/* Active Drawer Content */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* MEDIA TAB */}
+        {/* MEDIA TAB (Spacious, Resizable, Multiple View Modes + Drag to Timeline) */}
         {activeTab === 'media' && (
-          <div className="flex-1 flex flex-col overflow-hidden p-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-                Biblioteca de Mídia
-              </h2>
-              <span className="text-[10px] text-zinc-500">{assets.length} arq.</span>
-            </div>
-
-            {/* Import Dropzone */}
-            <div
-              onDragOver={(e) => {
+          <div
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes('Files')) {
                 e.preventDefault();
                 setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`rounded-xl border-2 border-dashed p-3 text-center cursor-pointer transition ${
-                dragOver
-                  ? 'border-cyan-400 bg-cyan-500/15'
-                  : 'border-white/15 hover:border-cyan-400/60 bg-[#171a24]'
-              }`}
-            >
-              <Upload className="w-5 h-5 text-cyan-400 mx-auto mb-1" />
-              <div className="text-xs font-semibold text-white">Importar Arquivos</div>
-              <div className="text-[10px] text-zinc-400 mt-0.5">
-                MP4, MOV, WebM, MP3, WAV, PNG/JPG
+              }
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDropFiles}
+            className={`flex-1 flex flex-col overflow-hidden p-3 space-y-2.5 transition ${
+              dragOver ? 'bg-cyan-500/10 ring-2 ring-inset ring-cyan-400' : ''
+            }`}
+          >
+            {/* Header Row with Import + View Mode + Expand Panel */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h2 className="text-xs font-bold text-white uppercase tracking-wider truncate">
+                  Arquivos ({assets.length})
+                </h2>
               </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {/* View mode switcher */}
+                <div className="flex items-center bg-[#0c0e14] border border-white/10 rounded-lg p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('large')}
+                    title="Visualização Grande (Cartões Amplos)"
+                    className={`p-1 rounded transition cursor-pointer ${
+                      viewMode === 'large'
+                        ? 'bg-cyan-500/25 text-cyan-300'
+                        : 'text-zinc-500 hover:text-white'
+                    }`}
+                  >
+                    <Square className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grid')}
+                    title="Grade (2 colunas)"
+                    className={`p-1 rounded transition cursor-pointer ${
+                      viewMode === 'grid'
+                        ? 'bg-cyan-500/25 text-cyan-300'
+                        : 'text-zinc-500 hover:text-white'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('list')}
+                    title="Lista Detalhada"
+                    className={`p-1 rounded transition cursor-pointer ${
+                      viewMode === 'list'
+                        ? 'bg-cyan-500/25 text-cyan-300'
+                        : 'text-zinc-500 hover:text-white'
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onToggleExpand}
+                  title={isExpanded ? 'Restaurar largura do painel' : 'Ampliar área de arquivos importados'}
+                  className="p-1.5 rounded-lg bg-[#181b26] hover:bg-white/12 border border-white/10 text-zinc-300 hover:text-cyan-300 transition cursor-pointer"
+                >
+                  {isExpanded ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Compact Import Bar (keeps maximum height for browsing files!) */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 hover:from-cyan-500/30 hover:to-indigo-500/30 border border-cyan-400/35 text-cyan-100 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <Upload className="w-4 h-4 text-cyan-300" />
+                Importar Mídia (MP4, MOV, WebM, MP3, WAV)
+              </button>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -346,9 +425,9 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               />
             </div>
 
-            {/* Search & Filter Files */}
-            <div className="space-y-1.5">
-              <div className="relative">
+            {/* Search & Filter */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1">
                 <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -358,38 +437,33 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                   className="w-full rounded-lg bg-[#181b26] border border-white/10 pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-cyan-400"
                 />
               </div>
-              <div className="grid grid-cols-4 gap-1">
-                {(
-                  [
-                    ['all', 'Todos'],
-                    ['video', 'Vídeo'],
-                    ['audio', 'Áudio'],
-                    ['image', 'Img'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setMediaTypeFilter(k)}
-                    className={`py-1 rounded text-[10px] font-semibold transition ${
-                      mediaTypeFilter === k
-                        ? 'bg-cyan-500/20 text-cyan-300'
-                        : 'bg-[#171a24] text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
+              <select
+                value={mediaTypeFilter}
+                onChange={(e) =>
+                  setMediaTypeFilter(e.target.value as 'all' | 'video' | 'audio' | 'image')
+                }
+                className="rounded-lg bg-[#181b26] border border-white/10 px-2 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-cyan-400"
+              >
+                <option value="all">Todos</option>
+                <option value="video">Vídeos</option>
+                <option value="audio">Áudios</option>
+                <option value="image">Imagens</option>
+              </select>
             </div>
 
-            {/* Assets Grid */}
-            <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+            {/* Hint strip */}
+            <div className="text-[10px] text-zinc-500 flex items-center justify-between px-0.5">
+              <span>Arraste o arquivo direto para a timeline ou clique em + Timeline</span>
+            </div>
+
+            {/* Spacious Scrollable Assets View */}
+            <div className="flex-1 overflow-y-auto pr-1 space-y-2">
               {filteredAssets.length === 0 ? (
-                <div className="py-6 text-center space-y-3">
-                  <p className="text-xs text-zinc-500">
+                <div className="py-10 text-center space-y-3 border-2 border-dashed border-white/10 rounded-2xl px-4">
+                  <Upload className="w-7 h-7 text-zinc-500 mx-auto" />
+                  <p className="text-xs text-zinc-400">
                     {assets.length === 0
-                      ? 'Nenhum arquivo importado ainda.'
+                      ? 'Arraste arquivos do seu PC para cá ou clique em Importar Mídia.'
                       : 'Nenhum arquivo encontrado com esse filtro.'}
                   </p>
                   {assets.length === 0 && (
@@ -399,18 +473,20 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 text-xs font-semibold transition cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      Carregar Projeto Demo (com Chroma Key)
+                      Carregar Mídia Demo (Chroma Key)
                     </button>
                   )}
                 </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
+              ) : viewMode === 'list' ? (
+                <div className="space-y-1.5">
                   {filteredAssets.map((asset) => (
                     <div
                       key={asset.id}
-                      className="group rounded-xl bg-[#181b26] border border-white/8 hover:border-cyan-400/60 overflow-hidden flex flex-col transition"
+                      draggable
+                      onDragStart={(e) => handleAssetDragStart(e, asset)}
+                      className="group rounded-xl bg-[#181b26] hover:bg-[#1e2230] border border-white/8 hover:border-cyan-400/50 p-2 flex items-center gap-2.5 transition cursor-grab active:cursor-grabbing"
                     >
-                      <div className="relative h-20 bg-[#0d0f15] flex items-center justify-center overflow-hidden">
+                      <div className="w-16 h-11 rounded-lg bg-[#0c0e14] overflow-hidden flex items-center justify-center shrink-0 relative">
                         {asset.thumbnail ? (
                           <img
                             src={asset.thumbnail}
@@ -418,70 +494,145 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                             className="w-full h-full object-cover"
                           />
                         ) : asset.type === 'audio' ? (
-                          <div className="flex items-end gap-0.5 h-10 px-2 w-full justify-center">
-                            {(asset.waveform || [0.3, 0.7, 0.5, 0.9, 0.4, 0.8, 0.5]).slice(0, 18).map((v, idx) => (
-                              <div
-                                key={idx}
-                                className="w-1 rounded-full bg-emerald-400/80"
-                                style={{ height: `${Math.max(15, v * 100)}%` }}
-                              />
-                            ))}
-                          </div>
+                          <FileAudio className="w-5 h-5 text-emerald-400" />
                         ) : (
-                          <FileVideo className="w-7 h-7 text-indigo-400" />
+                          <FileVideo className="w-5 h-5 text-indigo-400" />
                         )}
-
-                        <span className="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] font-bold rounded bg-black/75 text-zinc-200">
-                          {asset.extension}
-                        </span>
-                        <span className="absolute bottom-1 right-1 px-1 py-0.5 text-[9px] font-mono rounded bg-black/75 text-zinc-200">
+                        <span className="absolute bottom-0.5 right-0.5 px-1 text-[8px] font-mono rounded bg-black/80 text-white">
                           {formatShortTime(asset.duration)}
                         </span>
+                      </div>
 
-                        {/* Quick Hover Overlay */}
-                        <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1.5 transition">
-                          <button
-                            type="button"
-                            onClick={() => onAddAssetToTimeline(asset)}
-                            title="Adicionar à Timeline"
-                            className="p-1.5 rounded-full bg-cyan-400 hover:bg-cyan-300 text-black shadow cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-semibold text-white truncate" title={asset.name}>
+                          {asset.name}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 flex items-center gap-2 mt-0.5">
+                          <span className="px-1 py-0.2 rounded bg-white/8 text-zinc-200 font-bold text-[9px]">
+                            {asset.extension}
+                          </span>
+                          <span>{asset.width ? `${asset.width}×${asset.height}` : 'Áudio'}</span>
+                          <span>{formatFileSize(asset.size)}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onRequestAddAssetToTimeline(asset)}
+                          title="Adicionar à Timeline (escolher posição ou nova camada)"
+                          className="px-2 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-black font-bold text-[10px] inline-flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Timeline
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveAsset(asset.id)}
+                          title="Remover arquivo"
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className={
+                    viewMode === 'large'
+                      ? isExpanded
+                        ? 'grid grid-cols-2 gap-2.5'
+                        : 'grid grid-cols-1 gap-2.5'
+                      : isExpanded
+                      ? 'grid grid-cols-3 gap-2'
+                      : 'grid grid-cols-2 gap-2'
+                  }
+                >
+                  {filteredAssets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      draggable
+                      onDragStart={(e) => handleAssetDragStart(e, asset)}
+                      className="group rounded-xl bg-[#181b26] border border-white/8 hover:border-cyan-400/60 overflow-hidden flex flex-col transition cursor-grab active:cursor-grabbing"
+                    >
+                      <div
+                        className={`relative bg-[#0c0e14] flex items-center justify-center overflow-hidden ${
+                          viewMode === 'large' ? 'h-32' : 'h-24'
+                        }`}
+                      >
+                        {asset.thumbnail ? (
+                          <img
+                            src={asset.thumbnail}
+                            alt={asset.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : asset.type === 'audio' ? (
+                          <div className="flex items-end gap-1 h-14 px-3 w-full justify-center">
+                            {(asset.waveform || [0.3, 0.7, 0.5, 0.9, 0.4, 0.8, 0.5])
+                              .slice(0, 26)
+                              .map((v, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex-1 max-w-[4px] rounded-full bg-emerald-400/85"
+                                  style={{ height: `${Math.max(15, v * 100)}%` }}
+                                />
+                              ))}
+                          </div>
+                        ) : (
+                          <FileVideo className="w-8 h-8 text-indigo-400" />
+                        )}
+
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-black/75 text-zinc-100">
+                          {asset.extension}
+                        </span>
+                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 text-[10px] font-mono rounded bg-black/80 text-white">
+                          {formatShortTime(asset.duration)}
+                        </span>
+                      </div>
+
+                      <div className="p-2 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div
+                              className="text-xs font-semibold text-white truncate"
+                              title={asset.name}
+                            >
+                              {asset.name}
+                            </div>
+                            <div className="text-[10px] text-zinc-400 flex items-center gap-2 mt-0.5">
+                              <span>
+                                {asset.width ? `${asset.width}×${asset.height}` : 'Áudio'}
+                              </span>
+                              <span>·</span>
+                              <span>{formatFileSize(asset.size)}</span>
+                            </div>
+                          </div>
                           <button
                             type="button"
                             onClick={() => onRemoveAsset(asset.id)}
                             title="Remover da biblioteca"
-                            className="p-1.5 rounded-full bg-rose-500/80 hover:bg-rose-500 text-white shadow cursor-pointer"
+                            className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                      </div>
-                      <div className="p-1.5">
-                        <div className="text-[11px] font-medium text-zinc-200 truncate" title={asset.name}>
-                          {asset.name}
-                        </div>
-                        <div className="text-[9px] text-zinc-500 flex items-center justify-between mt-0.5">
-                          <span>{asset.width ? `${asset.width}×${asset.height}` : 'Áudio'}</span>
-                          <span>{formatFileSize(asset.size)}</span>
-                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onRequestAddAssetToTimeline(asset)}
+                          className="w-full py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-400 text-cyan-200 hover:text-black border border-cyan-500/30 font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Adicionar à Timeline
+                        </button>
                       </div>
                     </div>
                   ))}
                 </div>
               )}
             </div>
-
-            {assets.length > 0 && (
-              <button
-                type="button"
-                onClick={onLoadDemoProject}
-                className="w-full py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-zinc-300 font-medium transition cursor-pointer"
-              >
-                + Restaurar Mídia Demo / Chroma Key
-              </button>
-            )}
           </div>
         )}
 
@@ -492,7 +643,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               Trilhas & Efeitos Sonoros
             </h2>
             <p className="text-[11px] text-zinc-400">
-              Importe MP3/WAV na aba Mídia ou adicione trilhas sintetizadas instantâneas na camada de áudio:
+              Importe MP3/WAV na aba Mídia ou adicione trilhas sintetizadas instantâneas (escolhendo a camada ou posição do mouse):
             </p>
 
             <div className="space-y-1.5">
@@ -540,8 +691,10 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                   <button
                     key={a.id}
                     type="button"
-                    onClick={() => onAddAssetToTimeline(a)}
-                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#181b26] hover:bg-[#222638] text-left transition"
+                    draggable
+                    onDragStart={(e) => handleAssetDragStart(e, a)}
+                    onClick={() => onRequestAddAssetToTimeline(a)}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#181b26] hover:bg-[#222638] text-left transition cursor-pointer"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <FileAudio className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -620,7 +773,6 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               </select>
             </div>
 
-            {/* Live Mic Recognition */}
             <button
               type="button"
               onClick={handleToggleLiveSpeech}
@@ -634,7 +786,6 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               {listeningMic ? 'Parar Captura de Voz' : 'Legendar ao Vivo pelo Microfone'}
             </button>
 
-            {/* Auto Audio Envelope Segmenter */}
             <button
               type="button"
               onClick={handleAutoAnalyzeAudioTrack}
@@ -644,7 +795,6 @@ export const MediaDock: React.FC<MediaDockProps> = ({
               Detectar Fala do Áudio / Vídeo
             </button>
 
-            {/* Script to Timed Captions */}
             <div className="space-y-1.5 pt-2 border-t border-white/8">
               <label className="block text-[10px] font-semibold uppercase text-zinc-500">
                 Gerar por Roteiro (1 legenda por linha)
@@ -704,14 +854,14 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                     <div className="text-[10px] font-semibold uppercase text-zinc-500 mb-1.5">
                       {cat.name}
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-5 gap-1.5">
                       {items.map((it) => (
                         <button
                           key={it.emoji + it.label}
                           type="button"
                           title={`Adicionar ${it.label}`}
                           onClick={() => onAddEmojiClip(it.emoji, it.label)}
-                          className="h-12 rounded-xl bg-[#181b26] hover:bg-[#23283a] border border-white/6 hover:border-cyan-400/50 flex items-center justify-center text-2xl transition hover:scale-105 cursor-pointer"
+                          className="h-11 rounded-xl bg-[#181b26] hover:bg-[#23283a] border border-white/6 hover:border-cyan-400/50 flex items-center justify-center text-2xl transition hover:scale-105 cursor-pointer"
                         >
                           {it.emoji}
                         </button>
