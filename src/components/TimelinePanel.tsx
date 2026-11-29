@@ -419,7 +419,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = React.memo(({
   return (
     <section
       style={{ height }}
-      className="shrink-0 bg-[#141416] border-t border-white/[0.07] flex flex-col overflow-hidden"
+      className="shrink-0 bg-[#161618] rounded-lg border border-white/[0.06] flex flex-col overflow-hidden"
     >
       {/* Active Mouse Placement Mode Banner ("Onde está o mouse") */}
       {placementAsset && (
@@ -1005,6 +1005,17 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = React.memo(({
                               : 'hover:brightness-110'
                           }`}
                         >
+                          {asset?.thumbnail && (clip.type === 'video' || clip.type === 'image') && (
+                            <div
+                              className="absolute inset-0 opacity-40 pointer-events-none"
+                              style={{
+                                backgroundImage: `url(${asset.thumbnail})`,
+                                backgroundRepeat: 'repeat-x',
+                                backgroundSize: 'auto 100%',
+                              }}
+                            />
+                          )}
+
                           {asset?.waveform && (clip.type === 'audio' || clip.type === 'video') && (
                             <svg
                               viewBox="0 0 100 100"

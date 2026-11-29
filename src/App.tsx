@@ -357,8 +357,6 @@ export function App() {
   });
   playStateRef.current = { isPlaying, currentTime, timelineDuration, tracks, clips };
 
-  const getCurrentTime = useCallback(() => playStateRef.current.currentTime, []);
-
   const syncMediaElementsAtTime = useCallback((time: number, playing: boolean) => {
     const { tracks: curTracks, clips: curClips } = playStateRef.current;
     const trackById = new Map(curTracks.map((t) => [t.id, t]));
@@ -747,41 +745,6 @@ export function App() {
     setClips((prev) => [...prev, effectClip]);
     setSelectedClipId(effectClip.id);
     showToast(`Camada de efeito "${name}" adicionada!`);
-  };
-
-  const handleGenerateAutoCaptions = (
-    segments: { start: number; duration: number; text: string }[]
-  ) => {
-    pushHistory();
-    const visualTracks = tracks.filter((t) => t.category === 'visual' && !t.locked);
-    const trackId = visualTracks[0]?.id || findOrCreateTrack('visual', 'Legendas Automáticas');
-    if (!trackId) return;
-
-    const newClips = segments.map((seg, idx) =>
-      createBaseClip({
-        trackId,
-        name: `Legenda ${idx + 1}`,
-        type: 'caption',
-        startTime: seg.start,
-        duration: seg.duration,
-        transform: { ...DEFAULT_TRANSFORM, x: 0, y: 74, scale: 100 },
-        animation: { ...DEFAULT_ANIMATION, inType: 'fade-in', inDuration: 0.2 },
-        textStyle: {
-          ...DEFAULT_TEXT_STYLE,
-          content: seg.text,
-          fontSize: 44,
-          color: '#ffffff',
-          strokeColor: '#000000',
-          strokeWidth: 4,
-          backgroundColor: '#000000',
-          backgroundOpacity: 72,
-          borderRadius: 14,
-        },
-      })
-    );
-    setClips((prev) => [...prev, ...newClips]);
-    if (newClips[0]) setSelectedClipId(newClips[0].id);
-    showToast(`${newClips.length} legenda(s) automática(s) inserida(s)!`);
   };
 
   const handleUpdateClip = useCallback(
@@ -1420,7 +1383,7 @@ export function App() {
   };
 
   return (
-    <div className="w-screen h-screen bg-[#0f0f11] text-zinc-100 flex flex-col overflow-hidden select-none">
+    <div className="w-screen h-screen bg-[#0a0a0c] text-zinc-100 flex flex-col overflow-hidden select-none">
       {/* Hidden Global Import File Input for Ctrl+I */}
       <input
         ref={quickImportInputRef}
@@ -1476,91 +1439,92 @@ export function App() {
         trackCount={tracks.length}
       />
 
-      {/* Upper 3-Column Studio Area with Resizable Media Panel */}
-      <main className="flex-1 flex min-h-0 overflow-hidden">
-        <MediaDock
-          width={mediaDockWidth}
-          isExpanded={mediaDockWidth >= 520}
-          onToggleExpand={() =>
-            setMediaDockWidth((w) => (w >= 520 ? 400 : 580))
-          }
-          activeTab={dockTab}
-          onChangeTab={setDockTab}
-          assets={assets}
-          clips={clips}
-          onImportFiles={handleImportFiles}
-          onRemoveAsset={(id) => setAssets((prev) => prev.filter((a) => a.id !== id))}
-          onRequestAddAssetToTimeline={(asset) => setPendingAddAsset(asset)}
-          onLoadDemoProject={loadDemoProject}
-          onAddSynthAsset={(asset, requestPlacement) => {
-            setAssets((prev) => [asset, ...prev]);
-            if (requestPlacement) setPendingAddAsset(asset);
-          }}
-          onAddTextClip={handleAddTextClip}
-          onAddEmojiClip={handleAddEmojiClip}
-          onApplyEffectPreset={handleApplyEffectPreset}
-          onGenerateAutoCaptions={handleGenerateAutoCaptions}
-          selectedClip={selectedClip}
-          onUpdateClipAnimation={handleUpdateClipAnimation}
-          getCurrentTime={getCurrentTime}
-        />
+      {/* CapCut-Style 4-Panel Floating Dark Card Workspace */}
+      <div className="flex-1 flex flex-col min-h-0 px-1.5 pb-1.5 overflow-hidden">
+        {/* Upper 3-Column Studio Area */}
+        <main className="flex-1 flex min-h-0 overflow-hidden">
+          <MediaDock
+            width={mediaDockWidth}
+            isExpanded={mediaDockWidth >= 520}
+            onToggleExpand={() =>
+              setMediaDockWidth((w) => (w >= 520 ? 400 : 580))
+            }
+            activeTab={dockTab}
+            onChangeTab={setDockTab}
+            assets={assets}
+            onImportFiles={handleImportFiles}
+            onRemoveAsset={(id) => setAssets((prev) => prev.filter((a) => a.id !== id))}
+            onRequestAddAssetToTimeline={(asset) => setPendingAddAsset(asset)}
+            onLoadDemoProject={loadDemoProject}
+            onAddSynthAsset={(asset, requestPlacement) => {
+              setAssets((prev) => [asset, ...prev]);
+              if (requestPlacement) setPendingAddAsset(asset);
+            }}
+            onAddTextClip={handleAddTextClip}
+            onAddEmojiClip={handleAddEmojiClip}
+            onApplyEffectPreset={handleApplyEffectPreset}
+            selectedClip={selectedClip}
+            onUpdateClipAnimation={handleUpdateClipAnimation}
+          />
 
-        {/* Drag Handle to Resize Media Library Width */}
+          {/* Drag Handle to Resize Media Library Width */}
+          <div
+            onMouseDown={() => setResizingPanel('media')}
+            title="Arraste para ajustar largura da biblioteca"
+            className={`w-1.5 shrink-0 cursor-col-resize transition ${
+              resizingPanel === 'media'
+                ? 'bg-[#00c4cc]'
+                : 'bg-transparent hover:bg-[#00c4cc]/50'
+            }`}
+          />
+
+          <PreviewPlayer
+            projectSettings={projectSettings}
+            performanceMode={performanceMode}
+            previewQuality={previewQuality}
+            onChangePreviewQuality={setPreviewQuality}
+            tracks={tracks}
+            clips={clips}
+            assets={assets}
+            currentTime={currentTime}
+            duration={timelineDuration}
+            isPlaying={isPlaying}
+            onTogglePlay={() => setIsPlaying((p) => !p)}
+            onSeek={(t) => setCurrentTime(Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS, t)))}
+            selectedClipId={selectedClipId}
+            onSelectClip={setSelectedClipId}
+            onTransformSelectedClip={handleTransformSelectedClip}
+            eyedropperActive={eyedropperActive}
+            onPickChromaColor={handlePickChromaColor}
+            mediaCacheRef={mediaCacheRef}
+            renderTick={mediaRenderTick}
+          />
+
+          <div className="w-1.5 shrink-0" />
+
+          <InspectorPanel
+            clip={selectedClip}
+            currentTime={currentTime}
+            onUpdateClip={handleUpdateClip}
+            onSeek={(t) => setCurrentTime(Math.max(0, t))}
+            eyedropperActive={eyedropperActive}
+            onToggleEyedropper={setEyedropperActive}
+          />
+        </main>
+
+        {/* Drag Handle to Resize Timeline Height */}
         <div
-          onMouseDown={() => setResizingPanel('media')}
-          title="Arraste para ajustar largura da biblioteca"
-          className={`w-1 shrink-0 cursor-col-resize transition ${
-            resizingPanel === 'media'
-              ? 'bg-[#00d2d3]'
-              : 'bg-transparent hover:bg-[#00d2d3]/50'
+          onMouseDown={() => setResizingPanel('timeline')}
+          title="Arraste para ajustar altura da Timeline"
+          className={`h-1.5 shrink-0 cursor-row-resize transition ${
+            resizingPanel === 'timeline'
+              ? 'bg-[#00c4cc]'
+              : 'bg-transparent hover:bg-[#00c4cc]/50'
           }`}
         />
 
-        <PreviewPlayer
-          projectSettings={projectSettings}
-          performanceMode={performanceMode}
-          previewQuality={previewQuality}
-          onChangePreviewQuality={setPreviewQuality}
-          tracks={tracks}
-          clips={clips}
-          assets={assets}
-          currentTime={currentTime}
-          duration={timelineDuration}
-          isPlaying={isPlaying}
-          onTogglePlay={() => setIsPlaying((p) => !p)}
-          onSeek={(t) => setCurrentTime(Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS, t)))}
-          selectedClipId={selectedClipId}
-          onSelectClip={setSelectedClipId}
-          onTransformSelectedClip={handleTransformSelectedClip}
-          eyedropperActive={eyedropperActive}
-          onPickChromaColor={handlePickChromaColor}
-          mediaCacheRef={mediaCacheRef}
-          renderTick={mediaRenderTick}
-        />
-
-        <InspectorPanel
-          clip={selectedClip}
-          currentTime={currentTime}
-          onUpdateClip={handleUpdateClip}
-          onSeek={(t) => setCurrentTime(Math.max(0, t))}
-          eyedropperActive={eyedropperActive}
-          onToggleEyedropper={setEyedropperActive}
-        />
-      </main>
-
-      {/* Drag Handle to Resize Timeline Height */}
-      <div
-        onMouseDown={() => setResizingPanel('timeline')}
-        title="Arraste para ajustar altura da Timeline"
-        className={`h-1 shrink-0 cursor-row-resize transition ${
-          resizingPanel === 'timeline'
-            ? 'bg-[#00d2d3]'
-            : 'bg-transparent hover:bg-[#00d2d3]/50'
-        }`}
-      />
-
-      {/* Bottom Multi-Track Timeline */}
-      <TimelinePanel
+        {/* Bottom Multi-Track Timeline */}
+        <TimelinePanel
         height={timelineHeight}
         tracks={tracks}
         clips={clips}
@@ -1596,6 +1560,7 @@ export function App() {
         onReorderTracks={handleReorderTracks}
         onUpdateClip={handleUpdateClip}
       />
+      </div>
 
       {/* Ask Where to Place Imported File on Timeline (Mouse Position vs New Layer vs Track) */}
       <AddToTimelineModal
