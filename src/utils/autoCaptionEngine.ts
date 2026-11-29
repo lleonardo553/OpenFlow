@@ -33,9 +33,39 @@ type AsrOutput = {
 
 const MAX_AUDIO_DECODE_DURATION_SEC = 600; // 10 min per pass to protect browser RAM
 
-// Dedicated background Web Worker so Whisper ONNX NEVER blocks or freezes the UI thread!
+// Dedicated background Web Worker using @xenova/transformers@2.17.2 + Xenova/whisper-tiny (quantized)
+// Configured with single-threaded SIMD WASM + explicit CDN wasmPaths + safe CacheStorage check
+// so it works reliably on GitHub Pages, HTTPS, iframes, and without COOP/COEP headers!
 const WHISPER_WORKER_SOURCE = `
 let pipelinePromise = null;
+
+async function canUseCacheStorage() {
+  try {
+    if (typeof caches === 'undefined') return false;
+    await caches.open('openflow-whisper-check');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function importTransformers() {
+  const urls = [
+    'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js',
+    'https://unpkg.com/@xenova/transformers@2.17.2/dist/transformers.min.js'
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const mod = await import(url);
+      const baseDist = url.slice(0, url.lastIndexOf('/') + 1);
+      return { mod, baseDist };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('Não foi possível baixar a biblioteca Whisper IA da CDN.');
+}
 
 async function getPipeline() {
   if (!pipelinePromise) {
@@ -46,18 +76,27 @@ async function getPipeline() {
         percent: 38,
         message: 'Carregando motor Whisper IA em segundo plano...'
       });
-      const mod = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/dist/transformers.min.js');
+
+      const { mod, baseDist } = await importTransformers();
+      const cacheOk = await canUseCacheStorage();
+
       if (mod.env) {
         mod.env.allowLocalModels = false;
-        mod.env.useBrowserCache = true;
+        mod.env.useBrowserCache = cacheOk;
+        if (mod.env.backends && mod.env.backends.onnx && mod.env.backends.onnx.wasm) {
+          mod.env.backends.onnx.wasm.numThreads = 1;
+          mod.env.backends.onnx.wasm.proxy = false;
+          mod.env.backends.onnx.wasm.wasmPaths = baseDist;
+        }
       }
+
       const asr = await mod.pipeline(
         'automatic-speech-recognition',
-        'onnx-community/whisper-tiny',
+        'Xenova/whisper-tiny',
         {
-          dtype: 'q8',
+          quantized: true,
           progress_callback: (info) => {
-            if (typeof info.progress === 'number') {
+            if (info && typeof info.progress === 'number') {
               const pct = Math.min(82, Math.round(40 + info.progress * 0.42));
               self.postMessage({
                 type: 'progress',
@@ -86,8 +125,9 @@ self.onmessage = async (event) => {
       type: 'progress',
       stage: 'transcribing',
       percent: 85,
-      message: 'Transcrevendo falas do áudio em segundo plano (sem travar)...'
+      message: 'Transcrevendo falas do áudio em segundo plano...'
     });
+
     const pcm = new Float32Array(pcmBuffer);
     const options = {
       task: 'transcribe',
@@ -95,15 +135,21 @@ self.onmessage = async (event) => {
       chunk_length_s: 30,
       stride_length_s: 5
     };
-    if (language) options.language = language;
+    if (language) {
+      options.language = language;
+    }
 
     const result = await transcriber(pcm, options);
     self.postMessage({ type: 'result', id, result });
   } catch (err) {
+    const msg =
+      (err && typeof err === 'object' && 'message' in err && err.message)
+        ? String(err.message)
+        : String(err || 'Falha desconhecida no motor Whisper IA.');
     self.postMessage({
       type: 'error',
       id,
-      message: err && err.message ? err.message : 'Falha na transcrição IA em segundo plano.'
+      message: msg
     });
   }
 };
@@ -121,9 +167,6 @@ function getOrCreateWhisperWorker(): Worker {
   return sharedWorker;
 }
 
-/**
- * Immediately terminates an in-progress Whisper AI worker if the user clicks Cancel.
- */
 export function cancelActiveTranscription() {
   if (sharedWorker) {
     sharedWorker.terminate();
@@ -164,7 +207,7 @@ export async function extractMono16kAudioFromUrl(
 
   if (arrayBuffer.byteLength > 180 * 1024 * 1024) {
     throw new Error(
-      'Arquivo acima de 180 MB para decodificação direta no navegador. Recorte um trecho menor ou importe o áudio MP3/WAV separado.'
+      'Arquivo acima de 180 MB para decodificação direta. Recorte um trecho menor ou importe o áudio MP3/WAV.'
     );
   }
 
@@ -188,7 +231,7 @@ export async function extractMono16kAudioFromUrl(
   } catch {
     await audioCtx.close().catch(() => {});
     throw new Error(
-      'Este arquivo não possui faixa de áudio legível ou o codec de áudio não é suportado pelo navegador.'
+      'Este vídeo/arquivo não possui faixa de áudio compatível ou está sem som.'
     );
   }
   await audioCtx.close().catch(() => {});
@@ -247,10 +290,10 @@ function runWhisperInWorker(
     let worker: Worker;
     try {
       worker = getOrCreateWhisperWorker();
-    } catch {
+    } catch (e) {
       reject(
         new Error(
-          'Seu navegador bloqueou Web Workers locais. Use "Detectar Trechos de Fala (Offline)" ou "Microfone".'
+          `Web Worker indisponível (${e instanceof Error ? e.message : 'bloqueado'}). Use "Detectar Trechos de Fala (Offline)" ou "Microfone".`
         )
       );
       return;
@@ -282,21 +325,26 @@ function runWhisperInWorker(
       }
     };
 
-    worker.onerror = () => {
+    worker.onerror = (errEv: ErrorEvent) => {
       cleanup();
       if (sharedWorker) {
         sharedWorker.terminate();
         sharedWorker = null;
       }
+      const detail = errEv?.message ? ` (${errEv.message})` : '';
       reject(
         new Error(
-          'Não foi possível carregar o modelo Whisper IA (verifique conexão com internet) — use "Detectar Trechos de Fala (Offline)" ou "Importar .SRT".'
+          `Não foi possível iniciar o Whisper IA${detail}. Verifique a internet ou use "Detectar Trechos de Fala (Offline)" / "Microfone".`
         )
       );
     };
 
-    // Transfer ArrayBuffer zero-copy to background thread
-    worker.postMessage({ id: reqId, pcmBuffer: pcm.buffer, language }, [pcm.buffer]);
+    // Copy buffer so fallback can still use PCM if needed, then transfer copy zero-copy
+    const transferCopy = pcm.slice();
+    worker.postMessage(
+      { id: reqId, pcmBuffer: transferCopy.buffer, language },
+      [transferCopy.buffer]
+    );
   });
 }
 
@@ -392,7 +440,9 @@ export async function transcribeMediaWithWhisperAI(params: {
       const ch = result.chunks[i];
       const text = (ch.text || '').trim();
       if (!text) continue;
-      if (/^\[?(blank_audio|silence|silêncio|música|music)\]?$/i.test(text)) continue;
+      if (/^[\[\(]?(blank_audio|silence|silêncio|música|music|applause|laughter)[\]\)]?$/i.test(text)) {
+        continue;
+      }
 
       const rawStart =
         ch.timestamp && typeof ch.timestamp[0] === 'number' ? ch.timestamp[0] : i * 2.5;
