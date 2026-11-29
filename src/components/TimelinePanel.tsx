@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bookmark,
   Copy,
   Diamond,
   Eye,
@@ -10,6 +11,8 @@ import {
   Layers,
   Lock,
   Magnet,
+  Maximize,
+  MousePointer2,
   Music,
   Plus,
   Scissors,
@@ -33,6 +36,14 @@ import {
   MAX_LAYERS,
 } from '../utils/constants';
 
+export type TimelineTool = 'select' | 'blade';
+
+export interface TimelineMarker {
+  id: string;
+  time: number;
+  label: string;
+}
+
 interface TimelinePanelProps {
   tracks: TimelineTrack[];
   clips: TimelineClip[];
@@ -41,9 +52,20 @@ interface TimelinePanelProps {
   duration: number;
   selectedClipId: string | null;
   highlightedTrackId: string | null;
+  activeTool: TimelineTool;
+  onChangeTool: (tool: TimelineTool) => void;
+  snapEnabled: boolean;
+  onToggleSnap: () => void;
+  pxPerSec: number;
+  onChangePxPerSec: (val: number) => void;
+  onZoomToFit: () => void;
+  markers: TimelineMarker[];
+  onAddMarker: () => void;
+  onRemoveMarker: (id: string) => void;
   onSelectClip: (clipId: string | null) => void;
   onSeek: (time: number) => void;
   onSplitAtPlayhead: () => void;
+  onSplitClipAtTime: (clipId: string, time: number) => void;
   onDeleteSelectedClip: () => void;
   onDuplicateSelectedClip: () => void;
   onQuickAddKeyframe: () => void;
@@ -83,9 +105,20 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   duration,
   selectedClipId,
   highlightedTrackId,
+  activeTool,
+  onChangeTool,
+  snapEnabled,
+  onToggleSnap,
+  pxPerSec,
+  onChangePxPerSec,
+  onZoomToFit,
+  markers,
+  onAddMarker,
+  onRemoveMarker,
   onSelectClip,
   onSeek,
   onSplitAtPlayhead,
+  onSplitClipAtTime,
   onDeleteSelectedClip,
   onDuplicateSelectedClip,
   onQuickAddKeyframe,
@@ -95,11 +128,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onMoveTrack,
   onUpdateClip,
 }) => {
-  /** Pixels per second (supports zooming from 0.25 px/s for 3 hours up to 160 px/s for frame precision) */
-  const [pxPerSec, setPxPerSec] = useState(48);
-  const [snapEnabled, setSnapEnabled] = useState(true);
   const [layerQuery, setLayerQuery] = useState('');
-
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const trackRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -121,7 +150,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return map;
   }, [assets]);
 
-  // Scroll to highlighted track from Global Search
   useEffect(() => {
     if (highlightedTrackId) {
       const el = trackRefs.current.get(highlightedTrackId);
@@ -135,7 +163,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   );
   const totalWidthPx = Math.max(900, Math.round(timelineTotalSec * pxPerSec));
 
-  // Ruler tick spacing adapts dynamically to zoom level
   const tickIntervalSec = useMemo(() => {
     if (pxPerSec >= 90) return 1;
     if (pxPerSec >= 40) return 2;
@@ -143,7 +170,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     if (pxPerSec >= 8) return 10;
     if (pxPerSec >= 3) return 30;
     if (pxPerSec >= 1) return 60;
-    return 300; // 5 min ticks when viewing 3 hours
+    return 300;
   }, [pxPerSec]);
 
   const rulerTicks = useMemo(() => {
@@ -154,7 +181,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return ticks;
   }, [timelineTotalSec, tickIntervalSec]);
 
-  // Filter tracks/clips when user types in "Localizar camadas"
   const q = layerQuery.trim().toLowerCase();
   const visibleTracks = useMemo(() => {
     if (!q) return tracks;
@@ -178,7 +204,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return Math.max(0, Math.min(MAX_EXPORT_DURATION_SECONDS, x / pxPerSec));
   };
 
-  // Ruler scrubbing
   useEffect(() => {
     if (!scrubbing) return;
     const onMove = (e: MouseEvent) => {
@@ -193,14 +218,13 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     };
   }, [scrubbing, pxPerSec]);
 
-  // Clip move & trim dragging
   useEffect(() => {
     if (!dragOp) return;
 
     const snapTime = (t: number, ignoreClipId: string): number => {
       if (!snapEnabled) return t;
       const thresholdSec = 10 / pxPerSec;
-      const candidates: number[] = [0, currentTime];
+      const candidates: number[] = [0, currentTime, ...markers.map((m) => m.time)];
       for (const c of clips) {
         if (c.id === ignoreClipId) continue;
         candidates.push(c.startTime, c.startTime + c.duration);
@@ -219,7 +243,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         const rawStart = Math.max(0, dragOp.origStart + dtSec);
         const snapped = snapTime(rawStart, dragOp.clipId);
 
-        // Also detect vertical track switching
         let targetTrackId = dragOp.origTrackId;
         const draggedClip = clips.find((c) => c.id === dragOp.clipId);
         if (draggedClip) {
@@ -278,25 +301,52 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [dragOp, pxPerSec, snapEnabled, currentTime, clips, visibleTracks, onUpdateClip]);
+  }, [dragOp, pxPerSec, snapEnabled, currentTime, clips, visibleTracks, markers, onUpdateClip]);
 
   const canAddMoreLayers = tracks.length < MAX_LAYERS;
 
   return (
     <section className="h-[295px] shrink-0 bg-[#0e1017] border-t border-white/10 flex flex-col overflow-hidden">
-      {/* Timeline Toolbar */}
+      {/* Timeline Toolbar (CapCut PC Tools) */}
       <div className="h-10 shrink-0 px-3 border-b border-white/8 bg-[#12151f] flex items-center justify-between gap-2 overflow-x-auto">
-        {/* Left: Edit Tools */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Select (A) vs Blade (B) Tool Switcher */}
+          <div className="flex items-center bg-[#0c0e14] border border-white/10 rounded-md p-0.5 mr-1">
+            <button
+              type="button"
+              onClick={() => onChangeTool('select')}
+              title="Ferramenta Selecionar (Tecla A)"
+              className={`p-1 rounded transition cursor-pointer ${
+                activeTool === 'select'
+                  ? 'bg-cyan-400 text-black'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <MousePointer2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeTool('blade')}
+              title="Ferramenta Lâmina / Cortar (Tecla B) — clique em qualquer clipe para dividir"
+              className={`p-1 rounded transition cursor-pointer ${
+                activeTool === 'blade'
+                  ? 'bg-amber-400 text-black'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onSplitAtPlayhead}
             disabled={!selectedClipId}
-            title="Recortar / Dividir clipe na agulha (Tecla S ou Ctrl+B)"
+            title="Dividir clipe na agulha (Ctrl+B ou S) · Ctrl+Shift+B divide todas"
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-35 border border-cyan-500/30 text-cyan-200 text-xs font-semibold transition cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5" />
-            Recortar
+            Dividir
           </button>
 
           <button
@@ -313,7 +363,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             type="button"
             onClick={onDeleteSelectedClip}
             disabled={!selectedClipId}
-            title="Excluir clipe selecionado (Delete)"
+            title="Excluir clipe selecionado (Delete / Backspace)"
             className="p-1.5 rounded-md text-zinc-300 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-30 transition cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -325,7 +375,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             type="button"
             onClick={onQuickAddKeyframe}
             disabled={!selectedClipId}
-            title="Adicionar Keyframe na posição atual (Tecla K)"
+            title="Adicionar Keyframe (Shift+K)"
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/6 hover:bg-white/12 disabled:opacity-30 text-zinc-200 text-[11px] font-medium transition cursor-pointer"
           >
             <Diamond className="w-3 h-3 text-cyan-400" />
@@ -334,8 +384,17 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
           <button
             type="button"
-            onClick={() => setSnapEnabled((s) => !s)}
-            title="Alinhamento Magnético (Snap)"
+            onClick={onAddMarker}
+            title="Adicionar Marcador na Timeline (Tecla M)"
+            className="p-1.5 rounded-md text-zinc-400 hover:text-amber-300 hover:bg-white/8 transition cursor-pointer"
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSnap}
+            title="Alinhamento Magnético / Ímã (Tecla N)"
             className={`p-1.5 rounded-md transition cursor-pointer ${
               snapEnabled
                 ? 'bg-cyan-500/20 text-cyan-300'
@@ -347,7 +406,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
           <div className="h-4 w-px bg-white/10 mx-1" />
 
-          {/* Add Layer buttons (up to 30 layers) */}
           <button
             type="button"
             disabled={!canAddMoreLayers}
@@ -392,16 +450,24 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               value={layerQuery}
               onChange={(e) => setLayerQuery(e.target.value)}
               placeholder="Localizar camada / clipe..."
-              className="w-40 rounded-md bg-[#0c0e14] border border-white/10 pl-6 pr-2 py-1 text-[11px] text-white placeholder:text-zinc-500 outline-none focus:border-cyan-400"
+              className="w-36 rounded-md bg-[#0c0e14] border border-white/10 pl-6 pr-2 py-1 text-[11px] text-white placeholder:text-zinc-500 outline-none focus:border-cyan-400"
             />
           </div>
 
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setPxPerSec((z) => Math.max(0.5, z / 1.4))}
-              title="Reduzir Zoom (até visão de 3 horas)"
-              className="p-1 text-zinc-400 hover:text-white"
+              onClick={onZoomToFit}
+              title="Ajustar Timeline à Tela (Shift+Z)"
+              className="p-1 text-zinc-400 hover:text-cyan-300 transition cursor-pointer"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangePxPerSec(Math.max(0.5, pxPerSec / 1.4))}
+              title="Reduzir Zoom (Ctrl+-)"
+              className="p-1 text-zinc-400 hover:text-white cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -411,15 +477,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               max={150}
               step={1}
               value={Math.min(150, Math.max(1, pxPerSec))}
-              onChange={(e) => setPxPerSec(Number(e.target.value))}
+              onChange={(e) => onChangePxPerSec(Number(e.target.value))}
               className="w-20 studio-slider"
               title="Zoom da Timeline"
             />
             <button
               type="button"
-              onClick={() => setPxPerSec((z) => Math.min(160, z * 1.4))}
-              title="Aumentar Zoom"
-              className="p-1 text-zinc-400 hover:text-white"
+              onClick={() => onChangePxPerSec(Math.min(160, pxPerSec * 1.4))}
+              title="Aumentar Zoom (Ctrl++)"
+              className="p-1 text-zinc-400 hover:text-white cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -427,9 +493,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         </div>
       </div>
 
-      {/* Main Timeline Grid: Left Track Headers + Right Scrollable Tracks & Ruler */}
+      {/* Main Timeline Grid */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Sticky Track Headers Column */}
+        {/* Track Headers */}
         <div className="w-52 shrink-0 bg-[#11141d] border-r border-white/10 flex flex-col overflow-hidden">
           <div className="h-7 shrink-0 border-b border-white/8 px-2.5 flex items-center justify-between text-[10px] font-semibold uppercase text-zinc-500">
             <span>Camadas (Z-Order)</span>
@@ -554,7 +620,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           className="flex-1 overflow-auto relative bg-[#0b0d13]"
         >
           <div style={{ width: totalWidthPx }} className="relative min-h-full">
-            {/* Time Ruler */}
+            {/* Time Ruler + Markers */}
             <div
               onMouseDown={(e) => {
                 setScrubbing(true);
@@ -572,6 +638,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     {formatShortTime(sec)}
                   </span>
                 </div>
+              ))}
+
+              {/* Timeline Markers (M) */}
+              {markers.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  title={`${m.label} (${formatShortTime(m.time)}) — Clique para ir / Duplo clique para remover`}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    onSeek(m.time);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onRemoveMarker(m.id);
+                  }}
+                  style={{ left: m.time * pxPerSec }}
+                  className="absolute bottom-0 -translate-x-1/2 w-2.5 h-3 bg-amber-400 hover:bg-amber-300 rounded-t-sm z-30 shadow cursor-pointer"
+                />
               ))}
             </div>
 
@@ -607,6 +692,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                         q.length > 0 &&
                         (clip.name.toLowerCase().includes(q) ||
                           (clip.textStyle?.content.toLowerCase().includes(q) ?? false));
+                      const isDisabled = clip.transform.opacity === 0;
 
                       return (
                         <div
@@ -621,6 +707,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             e.stopPropagation();
                             onSelectClip(clip.id);
                             if (track.locked) return;
+
+                            // Blade tool (B): click anywhere inside clip to split it instantly!
+                            if (activeTool === 'blade') {
+                              const clickTime = clientXToTime(e.clientX);
+                              onSplitClipAtTime(clip.id, clickTime);
+                              return;
+                            }
+
                             setDragOp({
                               mode: 'move',
                               clipId: clip.id,
@@ -631,9 +725,13 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                               origTrackId: clip.trackId,
                             });
                           }}
-                          className={`absolute rounded-lg border overflow-hidden select-none cursor-grab active:cursor-grabbing group transition-shadow ${getClipColors(
-                            clip.type
-                          )} ${
+                          className={`absolute rounded-lg border overflow-hidden select-none group transition-shadow ${
+                            activeTool === 'blade'
+                              ? 'cursor-crosshair'
+                              : 'cursor-grab active:cursor-grabbing'
+                          } ${getClipColors(clip.type)} ${
+                            isDisabled ? 'opacity-35 grayscale' : ''
+                          } ${
                             isSelected
                               ? 'ring-2 ring-cyan-300 shadow-lg shadow-cyan-500/25 z-10'
                               : matchesSearch
@@ -641,7 +739,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                               : 'hover:brightness-110'
                           }`}
                         >
-                          {/* Background Waveform for Audio / Video clips */}
                           {asset?.waveform && (clip.type === 'audio' || clip.type === 'video') && (
                             <div className="absolute inset-x-1 bottom-0.5 top-4 flex items-end gap-[1px] opacity-35 pointer-events-none">
                               {asset.waveform.slice(0, 48).map((amp, i) => (
@@ -654,7 +751,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             </div>
                           )}
 
-                          {/* Clip Label */}
                           <div className="relative z-10 px-2 py-0.5 flex items-center justify-between gap-1 text-[10px] font-semibold text-white truncate pointer-events-none">
                             <span className="truncate">
                               {clip.emoji ? `${clip.emoji} ` : ''}
@@ -667,7 +763,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             )}
                           </div>
 
-                          {/* Visual Keyframe Diamonds on Clip */}
                           {clip.keyframes.map((kf) => (
                             <button
                               key={kf.id}
@@ -683,46 +778,43 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             />
                           ))}
 
-                          {/* Left Trim Handle */}
-                          {!track.locked && (
-                            <div
-                              onMouseDown={(e) => {
-                                e.stopPropagation();
-                                onSelectClip(clip.id);
-                                setDragOp({
-                                  mode: 'trim-left',
-                                  clipId: clip.id,
-                                  startClientX: e.clientX,
-                                  origStart: clip.startTime,
-                                  origDuration: clip.duration,
-                                  origTrimStart: clip.trimStart,
-                                  origTrackId: clip.trackId,
-                                });
-                              }}
-                              title="Arraste para recortar início"
-                              className="absolute left-0 top-0 bottom-0 w-2 bg-white/0 hover:bg-cyan-300/80 cursor-ew-resize z-20"
-                            />
-                          )}
-
-                          {/* Right Trim Handle */}
-                          {!track.locked && (
-                            <div
-                              onMouseDown={(e) => {
-                                e.stopPropagation();
-                                onSelectClip(clip.id);
-                                setDragOp({
-                                  mode: 'trim-right',
-                                  clipId: clip.id,
-                                  startClientX: e.clientX,
-                                  origStart: clip.startTime,
-                                  origDuration: clip.duration,
-                                  origTrimStart: clip.trimStart,
-                                  origTrackId: clip.trackId,
-                                });
-                              }}
-                              title="Arraste para recortar final"
-                              className="absolute right-0 top-0 bottom-0 w-2 bg-white/0 hover:bg-cyan-300/80 cursor-ew-resize z-20"
-                            />
+                          {!track.locked && activeTool === 'select' && (
+                            <>
+                              <div
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  onSelectClip(clip.id);
+                                  setDragOp({
+                                    mode: 'trim-left',
+                                    clipId: clip.id,
+                                    startClientX: e.clientX,
+                                    origStart: clip.startTime,
+                                    origDuration: clip.duration,
+                                    origTrimStart: clip.trimStart,
+                                    origTrackId: clip.trackId,
+                                  });
+                                }}
+                                title="Arraste para recortar início (ou atalho Q)"
+                                className="absolute left-0 top-0 bottom-0 w-2 bg-white/0 hover:bg-cyan-300/80 cursor-ew-resize z-20"
+                              />
+                              <div
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  onSelectClip(clip.id);
+                                  setDragOp({
+                                    mode: 'trim-right',
+                                    clipId: clip.id,
+                                    startClientX: e.clientX,
+                                    origStart: clip.startTime,
+                                    origDuration: clip.duration,
+                                    origTrimStart: clip.trimStart,
+                                    origTrackId: clip.trackId,
+                                  });
+                                }}
+                                title="Arraste para recortar final (ou atalho W)"
+                                className="absolute right-0 top-0 bottom-0 w-2 bg-white/0 hover:bg-cyan-300/80 cursor-ew-resize z-20"
+                              />
+                            </>
                           )}
                         </div>
                       );
