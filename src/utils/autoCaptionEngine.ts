@@ -31,12 +31,114 @@ type AsrOutput = {
   chunks?: AsrChunk[];
 };
 
-type AsrPipelineFn = (
-  audio: Float32Array,
-  options: Record<string, unknown>
-) => Promise<AsrOutput>;
+const MAX_AUDIO_DECODE_DURATION_SEC = 600; // 10 min per pass to protect browser RAM
 
-let cachedPipelinePromise: Promise<AsrPipelineFn> | null = null;
+// Dedicated background Web Worker so Whisper ONNX NEVER blocks or freezes the UI thread!
+const WHISPER_WORKER_SOURCE = `
+let pipelinePromise = null;
+
+async function getPipeline() {
+  if (!pipelinePromise) {
+    pipelinePromise = (async () => {
+      self.postMessage({
+        type: 'progress',
+        stage: 'loading-model',
+        percent: 38,
+        message: 'Carregando motor Whisper IA em segundo plano...'
+      });
+      const mod = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/dist/transformers.min.js');
+      if (mod.env) {
+        mod.env.allowLocalModels = false;
+        mod.env.useBrowserCache = true;
+      }
+      const asr = await mod.pipeline(
+        'automatic-speech-recognition',
+        'onnx-community/whisper-tiny',
+        {
+          dtype: 'q8',
+          progress_callback: (info) => {
+            if (typeof info.progress === 'number') {
+              const pct = Math.min(82, Math.round(40 + info.progress * 0.42));
+              self.postMessage({
+                type: 'progress',
+                stage: 'loading-model',
+                percent: pct,
+                message: 'Baixando modelo Whisper IA (' + Math.round(info.progress) + '%)...'
+              });
+            }
+          }
+        }
+      );
+      return asr;
+    })().catch((err) => {
+      pipelinePromise = null;
+      throw err;
+    });
+  }
+  return pipelinePromise;
+}
+
+self.onmessage = async (event) => {
+  const { id, pcmBuffer, language } = event.data || {};
+  try {
+    const transcriber = await getPipeline();
+    self.postMessage({
+      type: 'progress',
+      stage: 'transcribing',
+      percent: 85,
+      message: 'Transcrevendo falas do áudio em segundo plano (sem travar)...'
+    });
+    const pcm = new Float32Array(pcmBuffer);
+    const options = {
+      task: 'transcribe',
+      return_timestamps: true,
+      chunk_length_s: 30,
+      stride_length_s: 5
+    };
+    if (language) options.language = language;
+
+    const result = await transcriber(pcm, options);
+    self.postMessage({ type: 'result', id, result });
+  } catch (err) {
+    self.postMessage({
+      type: 'error',
+      id,
+      message: err && err.message ? err.message : 'Falha na transcrição IA em segundo plano.'
+    });
+  }
+};
+`;
+
+let sharedWorker: Worker | null = null;
+let sharedWorkerUrl: string | null = null;
+let activeReject: ((err: Error) => void) | null = null;
+
+function getOrCreateWhisperWorker(): Worker {
+  if (sharedWorker) return sharedWorker;
+  const blob = new Blob([WHISPER_WORKER_SOURCE], { type: 'text/javascript' });
+  sharedWorkerUrl = URL.createObjectURL(blob);
+  sharedWorker = new Worker(sharedWorkerUrl, { type: 'module' });
+  return sharedWorker;
+}
+
+/**
+ * Immediately terminates an in-progress Whisper AI worker if the user clicks Cancel.
+ */
+export function cancelActiveTranscription() {
+  if (sharedWorker) {
+    sharedWorker.terminate();
+    sharedWorker = null;
+  }
+  if (sharedWorkerUrl) {
+    URL.revokeObjectURL(sharedWorkerUrl);
+    sharedWorkerUrl = null;
+  }
+  if (activeReject) {
+    const rej = activeReject;
+    activeReject = null;
+    rej(new Error('Transcrição cancelada pelo usuário.'));
+  }
+}
 
 /**
  * Decodes ANY browser-playable video (.mp4, .mov, .webm) or audio (.mp3, .wav, .ogg, .m4a)
@@ -59,6 +161,12 @@ export async function extractMono16kAudioFromUrl(
     throw new Error('Não foi possível ler o arquivo de mídia para extrair o áudio.');
   }
   const arrayBuffer = await response.arrayBuffer();
+
+  if (arrayBuffer.byteLength > 180 * 1024 * 1024) {
+    throw new Error(
+      'Arquivo acima de 180 MB para decodificação direta no navegador. Recorte um trecho menor ou importe o áudio MP3/WAV separado.'
+    );
+  }
 
   onProgress?.({
     stage: 'decoding',
@@ -87,7 +195,9 @@ export async function extractMono16kAudioFromUrl(
 
   const safeStart = Math.max(0, Math.min(trimStart, Math.max(0, decoded.duration - 0.1)));
   const availableDur = Math.max(0.1, decoded.duration - safeStart);
-  const clipDur = maxDuration && maxDuration > 0 ? Math.min(availableDur, maxDuration) : availableDur;
+  const requestedDur =
+    maxDuration && maxDuration > 0 ? Math.min(availableDur, maxDuration) : availableDur;
+  const clipDur = Math.min(MAX_AUDIO_DECODE_DURATION_SEC, requestedDur);
 
   onProgress?.({
     stage: 'decoding',
@@ -115,7 +225,6 @@ export async function extractMono16kAudioFromUrl(
     };
   }
 
-  // Manual linear resample fallback if OfflineAudioContext is unavailable
   const mono = decoded.getChannelData(0);
   const startSample = Math.floor(safeStart * decoded.sampleRate);
   const endSample = Math.min(mono.length, Math.floor((safeStart + clipDur) * decoded.sampleRate));
@@ -129,82 +238,68 @@ export async function extractMono16kAudioFromUrl(
   return { pcm: out, duration: clipDur };
 }
 
-/**
- * Loads Whisper-tiny ONNX speech-to-text model dynamically in the user's browser
- * (zero server required, runs locally via WebAssembly/ONNX).
- */
-async function loadWhisperPipeline(
+function runWhisperInWorker(
+  pcm: Float32Array,
+  language: string | undefined,
   onProgress?: (p: TranscriptionProgress) => void
-): Promise<AsrPipelineFn> {
-  if (cachedPipelinePromise) {
-    return cachedPipelinePromise;
-  }
-
-  cachedPipelinePromise = (async () => {
-    onProgress?.({
-      stage: 'loading-model',
-      percent: 38,
-      message: 'Carregando motor de transcrição IA (Whisper)...',
-    });
-
-    const dynamicImport = new Function('u', 'return import(u)') as (
-      url: string
-    ) => Promise<Record<string, unknown>>;
-
-    let transformers: Record<string, unknown>;
+): Promise<AsrOutput> {
+  return new Promise((resolve, reject) => {
+    let worker: Worker;
     try {
-      transformers = await dynamicImport(
-        'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/dist/transformers.min.js'
-      );
+      worker = getOrCreateWhisperWorker();
     } catch {
-      cachedPipelinePromise = null;
-      throw new Error(
-        'Sem acesso à internet para baixar o modelo Whisper IA. Use "Alinhar Roteiro ao Áudio" ou "Legendar pelo Microfone".'
+      reject(
+        new Error(
+          'Seu navegador bloqueou Web Workers locais. Use "Detectar Trechos de Fala (Offline)" ou "Microfone".'
+        )
       );
+      return;
     }
 
-    const env = transformers.env as Record<string, unknown> | undefined;
-    if (env) {
-      env.allowLocalModels = false;
-      env.useBrowserCache = true;
-    }
+    const reqId = Date.now() + Math.random();
+    activeReject = reject;
 
-    const pipelineFactory = transformers.pipeline as (
-      task: string,
-      model: string,
-      opts: Record<string, unknown>
-    ) => Promise<AsrPipelineFn>;
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+      activeReject = null;
+    };
 
-    const asr = await pipelineFactory(
-      'automatic-speech-recognition',
-      'onnx-community/whisper-tiny',
-      {
-        dtype: 'q8',
-        progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
-          if (typeof info.progress === 'number') {
-            const pct = Math.min(82, Math.round(40 + info.progress * 0.42));
-            onProgress?.({
-              stage: 'loading-model',
-              percent: pct,
-              message: `Baixando modelo Whisper IA (${Math.round(info.progress)}%)...`,
-            });
-          }
-        },
+    worker.onmessage = (ev: MessageEvent) => {
+      const data = ev.data || {};
+      if (data.type === 'progress') {
+        onProgress?.({
+          stage: data.stage,
+          percent: data.percent,
+          message: data.message,
+        });
+      } else if (data.type === 'result' && data.id === reqId) {
+        cleanup();
+        resolve(data.result as AsrOutput);
+      } else if (data.type === 'error' && data.id === reqId) {
+        cleanup();
+        reject(new Error(data.message || 'Falha ao transcrever o áudio com IA.'));
       }
-    );
+    };
 
-    return asr;
-  })().catch((err) => {
-    cachedPipelinePromise = null;
-    throw err;
+    worker.onerror = () => {
+      cleanup();
+      if (sharedWorker) {
+        sharedWorker.terminate();
+        sharedWorker = null;
+      }
+      reject(
+        new Error(
+          'Não foi possível carregar o modelo Whisper IA (verifique conexão com internet) — use "Detectar Trechos de Fala (Offline)" ou "Importar .SRT".'
+        )
+      );
+    };
+
+    // Transfer ArrayBuffer zero-copy to background thread
+    worker.postMessage({ id: reqId, pcmBuffer: pcm.buffer, language }, [pcm.buffer]);
   });
-
-  return cachedPipelinePromise;
 }
 
-/**
- * Splits long Whisper chunks into punchy CapCut-style subtitle lines (max ~8 words per caption)
- */
 function splitLongChunk(
   text: string,
   start: number,
@@ -247,7 +342,7 @@ function splitLongChunk(
 }
 
 /**
- * Real AI Speech-to-Text transcription directly from any video or audio URL!
+ * Real AI Speech-to-Text transcription running 100% off the main thread in a Web Worker!
  */
 export async function transcribeMediaWithWhisperAI(params: {
   url: string;
@@ -273,9 +368,8 @@ export async function transcribeMediaWithWhisperAI(params: {
     onProgress
   );
 
-  // Check if audio is completely silent
   let peak = 0;
-  for (let i = 0; i < pcm.length; i += 8) {
+  for (let i = 0; i < pcm.length; i += 16) {
     const v = Math.abs(pcm[i]);
     if (v > peak) peak = v;
   }
@@ -283,26 +377,8 @@ export async function transcribeMediaWithWhisperAI(params: {
     throw new Error('O áudio deste vídeo/arquivo está mudo (sem som detectável).');
   }
 
-  const transcriber = await loadWhisperPipeline(onProgress);
-
-  onProgress?.({
-    stage: 'transcribing',
-    percent: 85,
-    message: 'Transcrevendo falas do áudio com IA...',
-  });
-
   const whisperLang = WHISPER_LANG_MAP[languageCode];
-  const options: Record<string, unknown> = {
-    task: 'transcribe',
-    return_timestamps: true,
-    chunk_length_s: 30,
-    stride_length_s: 5,
-  };
-  if (whisperLang) {
-    options.language = whisperLang;
-  }
-
-  const result = await transcriber(pcm, options);
+  const result = await runWhisperInWorker(pcm, whisperLang, onProgress);
 
   onProgress?.({
     stage: 'done',
@@ -316,13 +392,13 @@ export async function transcribeMediaWithWhisperAI(params: {
       const ch = result.chunks[i];
       const text = (ch.text || '').trim();
       if (!text) continue;
-      // Ignore pure music/silence artifacts like [BLANK_AUDIO] or (music)
       if (/^\[?(blank_audio|silence|silêncio|música|music)\]?$/i.test(text)) continue;
 
       const rawStart =
         ch.timestamp && typeof ch.timestamp[0] === 'number' ? ch.timestamp[0] : i * 2.5;
       const nextStart =
-        result.chunks[i + 1]?.timestamp && typeof result.chunks[i + 1].timestamp?.[0] === 'number'
+        result.chunks[i + 1]?.timestamp &&
+        typeof result.chunks[i + 1].timestamp?.[0] === 'number'
           ? (result.chunks[i + 1].timestamp![0] as number)
           : duration;
       const rawEnd =
@@ -345,7 +421,6 @@ export async function transcribeMediaWithWhisperAI(params: {
 
 /**
  * Offline Voice Activity Detection (VAD) on the real decoded audio signal.
- * Finds exact speech/sound intervals [start, end] and aligns user script lines (or creates editable markers).
  */
 export async function detectRealSpeechIntervalsFromAudio(params: {
   url: string;
@@ -377,7 +452,7 @@ export async function detectRealSpeechIntervalsFromAudio(params: {
     message: 'Analisando trechos reais de fala (VAD)...',
   });
 
-  const frameSec = 0.1; // 100ms RMS windows
+  const frameSec = 0.1;
   const samplesPerFrame = Math.floor(16000 * frameSec);
   const frameCount = Math.floor(pcm.length / samplesPerFrame);
   const rms: number[] = new Array(frameCount);
@@ -386,11 +461,11 @@ export async function detectRealSpeechIntervalsFromAudio(params: {
   for (let f = 0; f < frameCount; f++) {
     let sumSq = 0;
     const base = f * samplesPerFrame;
-    for (let j = 0; j < samplesPerFrame; j++) {
+    for (let j = 0; j < samplesPerFrame; j += 4) {
       const s = pcm[base + j];
       sumSq += s * s;
     }
-    const val = Math.sqrt(sumSq / samplesPerFrame);
+    const val = Math.sqrt(sumSq / (samplesPerFrame / 4));
     rms[f] = val;
     if (val > maxRms) maxRms = val;
   }
@@ -415,7 +490,6 @@ export async function detectRealSpeechIntervalsFromAudio(params: {
       silentFrames = 0;
     } else if (active) {
       silentFrames++;
-      // Close phrase after 350ms of pause
       if (silentFrames >= 4 || f === frameCount - 1) {
         const end = (f - silentFrames + 1) * frameSec;
         if (end - segStart >= 0.45) {
@@ -430,7 +504,6 @@ export async function detectRealSpeechIntervalsFromAudio(params: {
     rawIntervals.push({ start: segStart, end: duration });
   }
 
-  // Split any interval longer than 4s into readable caption slots
   const intervals: { start: number; end: number }[] = [];
   for (const iv of rawIntervals) {
     const len = iv.end - iv.start;
@@ -486,9 +559,6 @@ export async function detectRealSpeechIntervalsFromAudio(params: {
   return segments;
 }
 
-/**
- * Parses standard .SRT and .VTT subtitle files into timeline caption segments.
- */
 export function parseSubtitleFile(content: string, timelineOffset = 0): GeneratedCaptionSegment[] {
   const normalized = content.replace(/\r\n/g, '\n').replace(/^WEBVTT[^\n]*\n+/, '').trim();
   const blocks = normalized.split(/\n{2,}/);

@@ -45,6 +45,7 @@ import {
 } from '../utils/constants';
 import { createSynthAudioAsset } from '../utils/mediaLoader';
 import {
+  cancelActiveTranscription,
   detectRealSpeechIntervalsFromAudio,
   parseSubtitleFile,
   transcribeMediaWithWhisperAI,
@@ -138,6 +139,8 @@ export const MediaDock: React.FC<MediaDockProps> = ({
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [selectedCaptionSourceKey, setSelectedCaptionSourceKey] = useState<string>('');
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
 
   const filteredAssets = useMemo(() => {
     const q = mediaQuery.trim().toLowerCase();
@@ -196,7 +199,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
           url: a.url,
           trimStart: 0,
           clipDuration: a.duration,
-          timelineOffset: Math.max(0, currentTime),
+          timelineOffset: -1, // resolved from currentTimeRef on click
           kind: a.type === 'video' ? 'asset-video' : 'asset-audio',
           isDemo: a.isDemo,
         });
@@ -204,7 +207,7 @@ export const MediaDock: React.FC<MediaDockProps> = ({
     }
 
     return items;
-  }, [assets, clips, currentTime]);
+  }, [assets, clips]);
 
   // Keep selected caption source synced to selected clip or first real user media
   useEffect(() => {
@@ -286,12 +289,17 @@ export const MediaDock: React.FC<MediaDockProps> = ({
     });
 
     try {
+      const resolvedOffset =
+        activeCaptionSource.timelineOffset >= 0
+          ? activeCaptionSource.timelineOffset
+          : Math.max(0, currentTimeRef.current);
+
       const segments = await transcribeMediaWithWhisperAI({
         url: activeCaptionSource.url,
         languageCode: captionLang,
         trimStart: activeCaptionSource.trimStart,
         clipDuration: activeCaptionSource.clipDuration,
-        timelineOffset: activeCaptionSource.timelineOffset,
+        timelineOffset: resolvedOffset,
         onProgress: (p) => setCaptionProgress(p),
       });
 
@@ -345,11 +353,16 @@ export const MediaDock: React.FC<MediaDockProps> = ({
         .map((l) => l.trim())
         .filter(Boolean);
 
+      const resolvedOffset =
+        activeCaptionSource.timelineOffset >= 0
+          ? activeCaptionSource.timelineOffset
+          : Math.max(0, currentTimeRef.current);
+
       const segments = await detectRealSpeechIntervalsFromAudio({
         url: activeCaptionSource.url,
         trimStart: activeCaptionSource.trimStart,
         clipDuration: activeCaptionSource.clipDuration,
-        timelineOffset: activeCaptionSource.timelineOffset,
+        timelineOffset: resolvedOffset,
         scriptLines,
         onProgress: (p) => setCaptionProgress(p),
       });
@@ -1002,12 +1015,21 @@ export const MediaDock: React.FC<MediaDockProps> = ({
                 : 'Gerar Legendas do Vídeo / Áudio (IA)'}
             </button>
 
-            {/* Live Progress Bar */}
+            {/* Live Progress Bar with Cancel button */}
             {captionProgress && (
               <div className="rounded-xl bg-[#181b26] border border-cyan-500/30 p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-cyan-200">
-                  <span className="truncate pr-2">{captionProgress.message}</span>
-                  <span className="font-mono font-bold shrink-0">{captionProgress.percent}%</span>
+                <div className="flex items-center justify-between text-[11px] text-cyan-200 gap-2">
+                  <span className="truncate">{captionProgress.message}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono font-bold">{captionProgress.percent}%</span>
+                    <button
+                      type="button"
+                      onClick={() => cancelActiveTranscription()}
+                      className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-[10px] font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-black/50 overflow-hidden">
                   <div

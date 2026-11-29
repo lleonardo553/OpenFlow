@@ -118,7 +118,7 @@ function extractVideoMetadata(
 ): Promise<{ duration: number; width: number; height: number; thumbnail: string }> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
-    video.preload = 'auto';
+    video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
 
@@ -135,6 +135,13 @@ function extractVideoMetadata(
       video.onloadeddata = null;
       video.onseeked = null;
       video.onerror = null;
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // ignore
+      }
       resolve({ duration, width, height, thumbnail });
     };
 
@@ -198,6 +205,15 @@ function extractAudioDuration(url: string): Promise<number> {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch {
+        // ignore
+      }
       resolve(dur);
     };
     const timer = setTimeout(() => finish(10), 3000);
