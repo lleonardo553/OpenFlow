@@ -20,14 +20,17 @@ Editor de vídeo desktop-style completo construído com React, TypeScript, Tailw
   - **Modo Normal**: Mantém o padrão de fábrica em resolução nativa total.
   - Controle manual extra de qualidade de prévia (`140p` até `Original 100%`) diretamente no player.
 
-## Como Executar
+## Como Executar (Sem Baixar / Instalar Nada!)
+
+- **Direto no navegador / GitHub Pages:** o arquivo `index.html` na raiz já está 100% compilado em arquivo único (JS + CSS embutidos) — basta abrir diretamente no navegador ou via GitHub Pages sem precisar de Node.js nem `npm install`!
+- **Para desenvolvimento (`src/`):**
 
 ```bash
 npm install
 npm run dev
 ```
 
-Para build de produção:
+Para recompilar o `index.html` autocontido:
 
 ```bash
 npm run build
