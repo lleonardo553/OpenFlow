@@ -4,6 +4,7 @@ import {
   FileText,
   FileVideo,
   FolderOpen,
+  KeyRound,
   LayoutGrid,
   List,
   Loader2,
@@ -12,7 +13,6 @@ import {
   MicOff,
   Minimize2,
   Music,
-  Play,
   Plus,
   Search,
   Smile,
@@ -23,6 +23,7 @@ import {
   Type,
   Upload,
   Wand2,
+  Zap,
 } from 'lucide-react';
 import {
   ComboAnimationType,
@@ -46,10 +47,10 @@ import {
 } from '../utils/constants';
 import { createSynthAudioAsset } from '../utils/mediaLoader';
 import {
-  generateFastAudioAlignedCaptions,
-  LivePlaybackTranscriptionHandle,
+  cancelActiveTranscription,
   parseSubtitleFile,
-  startLivePlaybackTranscription,
+  transcribeMediaDirectlyLocalAI,
+  transcribeMediaViaCloudWhisper,
   TranscriptionProgress,
 } from '../utils/autoCaptionEngine';
 
@@ -129,24 +130,38 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
   const [animSubTab, setAnimSubTab] = useState<'in' | 'out' | 'combo'>('in');
   const [dragOver, setDragOver] = useState(false);
 
-  // Auto-Captions state (zero-freeze, fast & reliable)
+  // Auto-Captions state (real direct media transcription — no microphone needed!)
   const [captionScript, setCaptionScript] = useState('');
   const [captionLang, setCaptionLang] = useState('pt-BR');
   const [listeningMic, setListeningMic] = useState(false);
-  const [liveTranscribing, setLiveTranscribing] = useState(false);
-  const [liveInterim, setLiveInterim] = useState('');
-  const [fastAnalyzing, setFastAnalyzing] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [captionStatus, setCaptionStatus] = useState('');
   const [captionError, setCaptionError] = useState('');
   const [captionProgress, setCaptionProgress] = useState<TranscriptionProgress | null>(null);
   const [selectedCaptionSourceKey, setSelectedCaptionSourceKey] = useState('');
 
+  // Optional Ultra-Fast Cloud Whisper Turbo (< 2s via free Groq or OpenAI key)
+  const [showTurboConfig, setShowTurboConfig] = useState(false);
+  const [turboProvider, setTurboProvider] = useState<'groq' | 'openai'>(() => {
+    try {
+      return (localStorage.getItem('openflow_whisper_provider') as 'groq' | 'openai') || 'groq';
+    } catch {
+      return 'groq';
+    }
+  });
+  const [turboApiKey, setTurboApiKey] = useState(() => {
+    try {
+      return localStorage.getItem('openflow_whisper_key') || '';
+    } catch {
+      return '';
+    }
+  });
+
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
-  const liveHandleRef = useRef<LivePlaybackTranscriptionHandle | null>(null);
 
   useEffect(() => {
     return () => {
-      liveHandleRef.current?.stop();
+      cancelActiveTranscription();
       recognitionRef.current?.stop();
     };
   }, []);
@@ -279,83 +294,82 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
     setCaptionStatus(`${segments.length} legenda(s) adicionada(s) na timeline.`);
   };
 
-  // Instant Real-Time Playback Transcription (0 MB download, 0 wait, streams live to timeline!)
-  const handleToggleLivePlaybackTranscription = () => {
-    if (liveTranscribing) {
-      liveHandleRef.current?.stop();
-      liveHandleRef.current = null;
-      setLiveTranscribing(false);
-      setLiveInterim('');
-      setCaptionProgress(null);
+  // Direct Media Transcription via Off-Main-Thread Local Whisper AI (No mic needed, streams chunks!)
+  const handleTranscribeSelectedMediaLocal = async () => {
+    if (!activeCaptionSource) {
+      setCaptionError('Importe um vídeo (MP4, MOV, WebM) ou áudio (MP3, WAV) na aba Mídia primeiro.');
       return;
     }
 
+    setIsTranscribing(true);
+    setCaptionError('');
+    setCaptionStatus('');
+    let streamedCount = 0;
+
+    try {
+      const resolvedOffset =
+        activeCaptionSource.timelineOffset >= 0
+          ? activeCaptionSource.timelineOffset
+          : Math.max(0, getCurrentTime());
+
+      const allSegs = await transcribeMediaDirectlyLocalAI({
+        url: activeCaptionSource.url,
+        languageCode: captionLang,
+        trimStart: activeCaptionSource.trimStart,
+        clipDuration: activeCaptionSource.clipDuration,
+        timelineOffset: resolvedOffset,
+        onChunkSegments: (chunkSegs) => {
+          streamedCount += chunkSegs.length;
+          onGenerateAutoCaptions(chunkSegs);
+          setCaptionScript((prev) =>
+            [prev, ...chunkSegs.map((s) => s.text)].filter(Boolean).join('\n')
+          );
+        },
+        onProgress: (p) => setCaptionProgress(p),
+      });
+
+      if (allSegs.length === 0 && streamedCount === 0) {
+        setCaptionError(
+          'Nenhuma fala foi reconhecida nesta mídia. Verifique se o vídeo/áudio contém voz falada (trilhas instrumentais não têm fala).'
+        );
+      } else {
+        setCaptionStatus(
+          `${allSegs.length} legenda(s) transcrita(s) da mídia e adicionada(s) na timeline!`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao transcrever a mídia.';
+      if (msg !== 'CANCELLED') {
+        setCaptionError(msg);
+      } else if (streamedCount > 0) {
+        setCaptionStatus(`Interrompido — ${streamedCount} legenda(s) já mantida(s) na timeline.`);
+      }
+    } finally {
+      setIsTranscribing(false);
+      setCaptionProgress(null);
+    }
+  };
+
+  // Ultra-Fast (< 2s) Cloud Whisper Turbo via Groq (Free Tier) or OpenAI
+  const handleTranscribeSelectedMediaTurbo = async () => {
     if (!activeCaptionSource) {
       setCaptionError('Importe um vídeo ou áudio na aba Mídia primeiro.');
       return;
     }
-
-    setCaptionError('');
-    setCaptionStatus('');
-    setLiveInterim('');
-    const resolvedOffset =
-      activeCaptionSource.timelineOffset >= 0
-        ? activeCaptionSource.timelineOffset
-        : Math.max(0, getCurrentTime());
-
-    const handle = startLivePlaybackTranscription({
-      url: activeCaptionSource.url,
-      mediaType: activeCaptionSource.mediaType,
-      languageCode: captionLang,
-      trimStart: activeCaptionSource.trimStart,
-      clipDuration: activeCaptionSource.clipDuration,
-      timelineOffset: resolvedOffset,
-      onSegment: (seg) => {
-        onGenerateAutoCaptions([seg]);
-        setCaptionScript((prev) => (prev ? `${prev}\n${seg.text}` : seg.text));
-      },
-      onInterim: (txt) => setLiveInterim(txt),
-      onProgress: (p) => setCaptionProgress(p),
-      onComplete: (count) => {
-        liveHandleRef.current = null;
-        setLiveTranscribing(false);
-        setLiveInterim('');
-        setCaptionProgress(null);
-        if (count > 0) {
-          setCaptionStatus(`${count} legenda(s) transcrita(s) em tempo real para a timeline.`);
-        } else {
-          setCaptionStatus(
-            'Reprodução finalizada sem fala captada pelo microfone/áudio. Você também pode usar "Sincronizar Rápido" abaixo.'
-          );
-        }
-      },
-      onError: (msg) => {
-        liveHandleRef.current = null;
-        setLiveTranscribing(false);
-        setLiveInterim('');
-        setCaptionProgress(null);
-        setCaptionError(msg);
-      },
-    });
-
-    if (handle) {
-      liveHandleRef.current = handle;
-      setLiveTranscribing(true);
-    }
-  };
-
-  // Instant (< 1s) Offline Audio-Aligned Captions — NEVER errors and NEVER freezes!
-  const handleFastAudioSync = async () => {
-    if (!activeCaptionSource) {
-      if (captionScript.trim()) {
-        handleAutoSegmentScript();
-      } else {
-        setCaptionError('Importe um vídeo ou áudio na aba Mídia (ou digite falas no campo abaixo).');
-      }
+    if (!turboApiKey.trim()) {
+      setShowTurboConfig(true);
+      setCaptionError('Cole sua chave API (Groq grátis ou OpenAI) abaixo para usar o Modo Turbo.');
       return;
     }
 
-    setFastAnalyzing(true);
+    try {
+      localStorage.setItem('openflow_whisper_provider', turboProvider);
+      localStorage.setItem('openflow_whisper_key', turboApiKey.trim());
+    } catch {
+      // ignore storage errors
+    }
+
+    setIsTranscribing(true);
     setCaptionError('');
     setCaptionStatus('');
 
@@ -365,28 +379,30 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
           ? activeCaptionSource.timelineOffset
           : Math.max(0, getCurrentTime());
 
-      const scriptLines = captionScript
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean);
-
-      const { segments, usedRealVad } = await generateFastAudioAlignedCaptions({
+      const segments = await transcribeMediaViaCloudWhisper({
         url: activeCaptionSource.url,
+        languageCode: captionLang,
+        provider: turboProvider,
+        apiKey: turboApiKey,
         trimStart: activeCaptionSource.trimStart,
         clipDuration: activeCaptionSource.clipDuration,
         timelineOffset: resolvedOffset,
-        scriptLines,
         onProgress: (p) => setCaptionProgress(p),
       });
 
-      onGenerateAutoCaptions(segments);
-      setCaptionStatus(
-        usedRealVad
-          ? `${segments.length} legenda(s) sincronizada(s) com os trechos de voz do áudio (< 1s).`
-          : `${segments.length} bloco(s) de legenda distribuído(s) no tempo do vídeo/áudio (clique para editar o texto no Inspetor).`
-      );
+      if (segments.length === 0) {
+        setCaptionError('Nenhuma fala foi reconhecida nesta mídia.');
+      } else {
+        onGenerateAutoCaptions(segments);
+        setCaptionScript(segments.map((s) => s.text).join('\n'));
+        setCaptionStatus(
+          `${segments.length} legenda(s) transcrita(s) em Modo Turbo e sincronizadas na timeline!`
+        );
+      }
+    } catch (err) {
+      setCaptionError(err instanceof Error ? err.message : 'Erro na transcrição Turbo.');
     } finally {
-      setFastAnalyzing(false);
+      setIsTranscribing(false);
       setCaptionProgress(null);
     }
   };
@@ -923,24 +939,25 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
           </div>
         )}
 
-        {/* AUTO-CAPTIONS TAB (Fast, Instant, Zero-Freeze!) */}
+        {/* AUTO-CAPTIONS TAB (Direct Video/Audio Transcription — No Microphone Required!) */}
         {activeTab === 'captions' && (
           <div className="flex-1 flex flex-col overflow-y-auto p-3 space-y-3">
             <h2 className="text-xs font-semibold text-zinc-200">Legendas Automáticas</h2>
 
             <div>
               <label className="block text-[10px] font-medium uppercase text-zinc-500 mb-1">
-                Vídeo ou Áudio de Origem
+                Mídia Selecionada (Vídeo ou Áudio)
               </label>
               {captionSources.length === 0 ? (
                 <div className="rounded-lg bg-[#1d1d21] border border-white/[0.07] px-2.5 py-2 text-[11px] text-zinc-400">
-                  Importe um vídeo ou áudio na aba <strong className="text-zinc-200">Mídia</strong> primeiro.
+                  Importe um vídeo (MP4, MOV, WebM) ou áudio (MP3, WAV) na aba{' '}
+                  <strong className="text-zinc-200">Mídia</strong> primeiro.
                 </div>
               ) : (
                 <select
                   value={activeCaptionSource?.key || ''}
                   onChange={(e) => setSelectedCaptionSourceKey(e.target.value)}
-                  disabled={liveTranscribing || fastAnalyzing}
+                  disabled={isTranscribing}
                   className="w-full rounded-md bg-[#111113] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-[#00d2d3]"
                 >
                   {captionSources.map((src) => (
@@ -954,57 +971,122 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
 
             <div>
               <label className="block text-[10px] font-medium uppercase text-zinc-500 mb-1">
-                Idioma
+                Idioma da Fala
               </label>
               <select
                 value={captionLang}
                 onChange={(e) => setCaptionLang(e.target.value)}
-                disabled={liveTranscribing || fastAnalyzing}
+                disabled={isTranscribing}
                 className="w-full rounded-md bg-[#111113] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-[#00d2d3]"
               >
                 <option value="pt-BR">Português (Brasil)</option>
                 <option value="en-US">Inglês (US)</option>
                 <option value="es-ES">Espanhol</option>
+                <option value="fr-FR">Francês</option>
+                <option value="de-DE">Alemão</option>
+                <option value="it-IT">Italiano</option>
+                <option value="ja-JP">Japonês</option>
+                <option value="auto">Detectar Automaticamente</option>
               </select>
             </div>
 
-            {/* Primary Fast Action: Live Real-Time Playback Transcription (0 MB download!) */}
+            {/* Primary: Direct Internal Audio Transcription (Local IA Whisper in Worker — No Mic Needed!) */}
             <button
               type="button"
-              disabled={fastAnalyzing || (!liveTranscribing && !activeCaptionSource)}
-              onClick={handleToggleLivePlaybackTranscription}
-              className={`w-full py-2 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-40 ${
-                liveTranscribing
-                  ? 'bg-red-500 hover:bg-red-400 text-white'
-                  : 'bg-[#00d2d3] hover:bg-[#19e3e4] text-black'
-              }`}
+              disabled={isTranscribing || !activeCaptionSource}
+              onClick={handleTranscribeSelectedMediaLocal}
+              className="w-full py-2 px-3 rounded-lg bg-[#00d2d3] hover:bg-[#19e3e4] text-black font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-40"
             >
-              {liveTranscribing ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-              {liveTranscribing
-                ? 'Parar e Manter Legendas'
-                : 'Transcrever Áudio / Vídeo Agora'}
+              {isTranscribing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {isTranscribing
+                ? 'Transcrevendo Mídia...'
+                : 'Transcrever Mídia Selecionada (IA)'}
             </button>
 
-            {/* Instant Offline Audio Sync (< 1s, never errors!) */}
-            <button
-              type="button"
-              disabled={liveTranscribing || fastAnalyzing || !activeCaptionSource}
-              onClick={handleFastAudioSync}
-              className="w-full py-2 px-3 rounded-lg bg-[#222226] hover:bg-[#2c2c31] border border-white/[0.08] text-zinc-200 font-medium text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-40"
-            >
-              {fastAnalyzing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00d2d3]" />
-              ) : (
-                <Subtitles className="w-3.5 h-3.5 text-[#00d2d3]" />
+            {/* Optional Ultra-Fast Cloud Whisper Turbo (< 2s) */}
+            <div className="rounded-lg bg-[#1c1c20] border border-white/[0.07] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowTurboConfig((v) => !v)}
+                className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-medium text-zinc-300 hover:bg-white/[0.04] transition cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-[#00d2d3]" />
+                  Modo Turbo (&lt; 2s · Groq Grátis / OpenAI)
+                </span>
+                <span className="text-[10px] text-zinc-500">{showTurboConfig ? '▲' : '▼'}</span>
+              </button>
+
+              {showTurboConfig && (
+                <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-white/[0.06]">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setTurboProvider('groq')}
+                      className={`py-1 rounded text-[11px] font-medium cursor-pointer ${
+                        turboProvider === 'groq'
+                          ? 'bg-[#2a2a30] text-[#00d2d3]'
+                          : 'bg-[#111113] text-zinc-500'
+                      }`}
+                    >
+                      Groq (Grátis)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTurboProvider('openai')}
+                      className={`py-1 rounded text-[11px] font-medium cursor-pointer ${
+                        turboProvider === 'openai'
+                          ? 'bg-[#2a2a30] text-[#00d2d3]'
+                          : 'bg-[#111113] text-zinc-500'
+                      }`}
+                    >
+                      OpenAI
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <KeyRound className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      value={turboApiKey}
+                      onChange={(e) => setTurboApiKey(e.target.value)}
+                      placeholder={
+                        turboProvider === 'groq'
+                          ? 'Chave Groq (console.groq.com)'
+                          : 'Chave OpenAI (sk-...)'
+                      }
+                      className="w-full rounded-md bg-[#111113] border border-white/[0.08] pl-7 pr-2 py-1.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#00d2d3]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isTranscribing || !activeCaptionSource}
+                    onClick={handleTranscribeSelectedMediaTurbo}
+                    className="w-full py-1.5 rounded-md bg-[#26262c] hover:bg-[#32323a] text-[#00d2d3] font-semibold text-[11px] transition cursor-pointer disabled:opacity-40"
+                  >
+                    Transcrever em Modo Turbo (&lt; 2s)
+                  </button>
+                </div>
               )}
-              Sincronizar Blocos pelo Áudio (Instantâneo)
-            </button>
+            </div>
 
             {captionProgress && (
               <div className="rounded-lg bg-[#1d1d21] border border-white/[0.08] p-2.5 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-zinc-300 gap-2">
                   <span className="truncate">{captionProgress.message}</span>
-                  <span className="font-mono text-[#00d2d3] shrink-0">{captionProgress.percent}%</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[#00d2d3]">{captionProgress.percent}%</span>
+                    <button
+                      type="button"
+                      onClick={() => cancelActiveTranscription()}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 text-[10px] font-medium cursor-pointer"
+                    >
+                      Parar
+                    </button>
+                  </div>
                 </div>
                 <div className="h-1 w-full rounded-full bg-black/50 overflow-hidden">
                   <div
@@ -1012,11 +1094,6 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
                     style={{ width: `${captionProgress.percent}%` }}
                   />
                 </div>
-                {liveInterim && (
-                  <div className="text-[10px] text-zinc-400 italic truncate">
-                    “{liveInterim}”
-                  </div>
-                )}
               </div>
             )}
 
@@ -1066,14 +1143,14 @@ export const MediaDock: React.FC<MediaDockProps> = React.memo(({
 
             <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
               <label className="block text-[10px] font-medium uppercase text-zinc-500">
-                Texto / Roteiro (1 legenda por linha)
+                Texto Transcrito / Roteiro (1 por linha)
               </label>
               <textarea
                 rows={4}
                 value={captionScript}
                 onChange={(e) => setCaptionScript(e.target.value)}
                 className="w-full rounded-md bg-[#111113] border border-white/[0.08] p-2 text-xs text-zinc-100 outline-none focus:border-[#00d2d3] resize-none"
-                placeholder="Digite ou cole falas (1 por linha) e clique em Sincronizar ou Gerar..."
+                placeholder="As falas transcritas da mídia aparecem aqui..."
               />
               <button
                 type="button"
