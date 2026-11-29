@@ -36,7 +36,10 @@ import {
   savePerformanceSetup,
 } from './utils/hardwareCheck';
 import { evaluateClipTransform } from './utils/keyframes';
-import { importMediaFile } from './utils/mediaLoader';
+import {
+  createInitialMediaAsset,
+  enrichMediaAssetMetadata,
+} from './utils/mediaLoader';
 import {
   buildBlankProject,
   buildTemplateProject,
@@ -144,6 +147,8 @@ export function App() {
   const [mediaDockWidth, setMediaDockWidth] = useState(400);
   const [timelineHeight, setTimelineHeight] = useState(305);
   const [resizingPanel, setResizingPanel] = useState<'media' | 'timeline' | null>(null);
+  const [windowFileDragOver, setWindowFileDragOver] = useState(false);
+  const [mediaRenderTick, setMediaRenderTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   // Undo / Redo Stacks
@@ -271,14 +276,20 @@ export function App() {
     for (const asset of assets) {
       if (asset.type === 'image' && !cache.images.has(asset.id)) {
         const img = new Image();
+        img.onload = () => setMediaRenderTick((n) => n + 1);
         img.src = asset.url;
         cache.images.set(asset.id, img);
       } else if (asset.type === 'video' && !cache.videos.has(asset.id)) {
         const vid = document.createElement('video');
-        vid.src = asset.url;
         vid.preload = 'auto';
         vid.playsInline = true;
-        vid.crossOrigin = 'anonymous';
+        if (asset.url.startsWith('http://') || asset.url.startsWith('https://')) {
+          vid.crossOrigin = 'anonymous';
+        }
+        vid.onloadeddata = () => setMediaRenderTick((n) => n + 1);
+        vid.onseeked = () => setMediaRenderTick((n) => n + 1);
+        vid.src = asset.url;
+        vid.load();
         cache.videos.set(asset.id, vid);
       } else if (asset.type === 'audio' && !audioMap.has(asset.id)) {
         try {
@@ -429,24 +440,101 @@ export function App() {
     );
   };
 
-  const handleImportFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
-    showToast(`Importando ${files.length} arquivo(s)...`);
-    const loaded: MediaAsset[] = [];
-    for (const file of files) {
-      try {
-        const asset = await importMediaFile(file);
-        loaded.push(asset);
-      } catch {
-        // ignore corrupt
+  const handleImportFiles = useCallback(
+    (fileList: FileList | File[]) => {
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+
+      // 1. Add ALL files IMMEDIATELY (0ms delay!) so user sees them right away
+      const pairs = files.map((file) => ({
+        file,
+        asset: createInitialMediaAsset(file),
+      }));
+      const initialAssets = pairs.map((p) => p.asset);
+
+      setAssets((prev) => [...initialAssets, ...prev]);
+      setDockTab('media');
+      showToast(
+        `${initialAssets.length} arquivo(s) importado(s): ${initialAssets
+          .map((a) => a.name)
+          .slice(0, 2)
+          .join(', ')}${initialAssets.length > 2 ? '...' : ''}`
+      );
+
+      // 2. Enrich real duration, dimensions, thumbnail & waveform asynchronously (non-blocking)
+      pairs.forEach(({ file, asset }) => {
+        enrichMediaAssetMetadata(file, asset)
+          .then((patch) => {
+            setAssets((prev) =>
+              prev.map((a) => (a.id === asset.id ? { ...a, ...patch } : a))
+            );
+            // If user already dropped the clip before metadata finished, sync its real duration
+            if (typeof patch.duration === 'number' && patch.duration > 0) {
+              setClips((prev) =>
+                prev.map((c) =>
+                  c.assetId === asset.id && c.sourceDuration === asset.duration
+                    ? {
+                        ...c,
+                        duration: Number(patch.duration!.toFixed(2)),
+                        sourceDuration: patch.duration!,
+                      }
+                    : c
+                )
+              );
+            }
+          })
+          .catch(() => {
+            // Keep initial asset intact on any metadata error
+          });
+      });
+    },
+    [showToast]
+  );
+
+  // Global window Drag & Drop so dragging files from PC anywhere onto OpenFlow imports them immediately
+  useEffect(() => {
+    let dragCounter = 0;
+    const isFileDrag = (e: DragEvent) =>
+      Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      dragCounter++;
+      setWindowFileDragOver(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      dragCounter = Math.max(0, dragCounter - 1);
+      if (dragCounter === 0) setWindowFileDragOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      dragCounter = 0;
+      setWindowFileDragOver(false);
+      const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (dropped.length > 0) {
+        handleImportFiles(dropped);
       }
-    }
-    if (loaded.length > 0) {
-      setAssets((prev) => [...loaded, ...prev]);
-      showToast(`${loaded.length} arquivo(s) importado(s) com sucesso!`);
-    }
-  };
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [handleImportFiles]);
 
   const findOrCreateTrack = useCallback(
     (category: TrackCategory, preferredName: string): string | null => {
@@ -1264,13 +1352,28 @@ export function App() {
         multiple
         accept={FILE_ACCEPT_STRING}
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleImportFiles(e.target.files);
-            e.target.value = '';
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (picked.length > 0) {
+            handleImportFiles(picked);
           }
         }}
-        className="hidden"
+        className="sr-only"
       />
+
+      {/* Global Window Drag-and-Drop Overlay for PC Files */}
+      {windowFileDragOver && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center pointer-events-none p-6">
+          <div className="rounded-3xl border-2 border-dashed border-cyan-400 bg-[#121622]/95 px-12 py-10 text-center shadow-2xl shadow-cyan-500/20">
+            <div className="text-lg font-extrabold text-cyan-300">
+              Solte aqui para importar no OpenFlow v1.0
+            </div>
+            <p className="text-xs text-zinc-300 mt-1">
+              Suporta MP4, MOV, WebM, MP3, WAV, PNG, JPG, GIF
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Top Studio Header */}
       <HeaderBar
@@ -1308,6 +1411,7 @@ export function App() {
           activeTab={dockTab}
           onChangeTab={setDockTab}
           assets={assets}
+          clips={clips}
           onImportFiles={handleImportFiles}
           onRemoveAsset={(id) => setAssets((prev) => prev.filter((a) => a.id !== id))}
           onRequestAddAssetToTimeline={(asset) => setPendingAddAsset(asset)}
@@ -1355,6 +1459,7 @@ export function App() {
           eyedropperActive={eyedropperActive}
           onPickChromaColor={handlePickChromaColor}
           mediaCacheRef={mediaCacheRef}
+          renderTick={mediaRenderTick}
         />
 
         <InspectorPanel

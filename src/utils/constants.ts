@@ -33,7 +33,7 @@ export const SUPPORTED_EXTENSIONS = [
 ];
 
 export const FILE_ACCEPT_STRING =
-  'video/mp4,video/quicktime,video/webm,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,image/png,image/jpeg,image/webp,image/gif,.mp4,.mov,.webm,.mp3,.wav,.png,.jpg,.jpeg,.webp,.gif';
+  'video/*,audio/*,image/*,.mp4,.mov,.webm,.mkv,.m4v,.avi,.mp3,.wav,.ogg,.m4a,.aac,.png,.jpg,.jpeg,.webp,.gif';
 
 export interface ResolutionPreset {
   id: ResolutionPresetId;
