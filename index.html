@@ -13,9 +13,29 @@
 .timeline{display:flex;flex-direction:column;min-height:0;background:#0f141c;border-top:1px solid #344052}.timeline-head{height:40px;display:flex;align-items:center;gap:7px;padding:0 10px;border-bottom:1px solid var(--line);flex-shrink:0}.timeline-head strong{font-size:12px}.timeline-head .grow{flex:1}.zoom{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:10px}.zoom input{width:88px}.timeline-body{flex:1;min-height:0;display:grid;grid-template-columns:175px 1fr;overflow:hidden}.labels{background:#121923;border-right:1px solid var(--line);overflow:hidden}.ruler-label{height:26px;border-bottom:1px solid var(--line);padding:5px 8px;color:var(--muted);font-size:9px}.track-label{height:52px;display:flex;align-items:center;gap:4px;padding:0 5px;border-bottom:1px solid #222c3a}.track-label .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:10px}.track-label button{padding:3px 5px;font-size:9px}.scroll{overflow:auto;position:relative;background-image:linear-gradient(to right,#202a37 1px,transparent 1px);background-size:48px 100%}.ruler{height:26px;background:#131a24;border-bottom:1px solid var(--line);position:relative}.tick{position:absolute;top:0;height:100%;border-left:1px solid #435064;padding:4px;color:#92a0b2;font-size:9px}.lane{height:52px;position:relative;border-bottom:1px solid #222c3a}.clip{position:absolute;top:7px;height:37px;border:1px solid #348a9a;border-radius:6px;background:linear-gradient(110deg,#19434f,#266b75);display:flex;align-items:center;overflow:hidden;cursor:grab;min-width:12px}.clip.audio{background:linear-gradient(110deg,#49366e,#6c52a5);border-color:#9175d8}.clip.image{background:linear-gradient(110deg,#28583f,#347b58);border-color:#5db687}.clip.text{background:linear-gradient(110deg,#765321,#9a7130);border-color:#d9ae5b}.clip.sel{outline:2px solid #c4fff8;outline-offset:1px;z-index:3}.clipname{padding:0 9px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.edge{position:absolute;top:0;bottom:0;width:7px;background:#ffffff24;cursor:ew-resize;z-index:2}.edge.l{left:0}.edge.r{right:0}.playhead{position:absolute;top:0;bottom:0;width:1px;background:#ff677f;z-index:5;pointer-events:none}.playhead:before{content:"";position:absolute;top:0;left:-4px;border-left:5px solid transparent;border-right:5px solid transparent;border-top:9px solid #ff677f}.footnote{height:22px;padding:4px 9px;color:var(--muted);font-size:9px;border-top:1px solid var(--line)}
 .modal-bg{position:fixed;inset:0;display:grid;place-items:center;padding:18px;background:#000b;z-index:20}.modal{width:min(540px,100%);background:#161e29;border:1px solid #39495d;border-radius:13px;padding:18px;box-shadow:0 20px 80px #000b}.modal-head{display:flex;align-items:center;justify-content:space-between}.modal h2{font-size:16px;margin:0 0 12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grid .field{grid-template-columns:1fr}.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.bar{height:7px;background:#2a3443;border-radius:8px;overflow:hidden;margin:12px 0}.bar>div{height:100%;width:0;background:var(--cyan)}.warn{padding:10px;background:#282436;color:#d9cee9;border-radius:8px;font-size:10px;margin-top:12px}.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:40;background:#202d3b;border:1px solid #486074;padding:10px 14px;border-radius:8px;box-shadow:0 8px 30px #0009;font-size:12px}
 @media(max-width:1100px){.main{grid-template-columns:210px minmax(320px,1fr) 225px}.timeline-body{grid-template-columns:145px 1fr}}
+
+#loadingScreen{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:13px;background:radial-gradient(ellipse at 50% 42%,#172631 0%,#0b0e14 58%,#080a0f 100%);transition:opacity .45s ease,visibility .45s ease}
+#loadingScreen.loader-out{opacity:0;visibility:hidden;pointer-events:none}
+.loader-logo{width:62px;height:62px;border-radius:18px;display:grid;place-items:center;background:linear-gradient(135deg,#42f4df,#6d8fff);color:#061719;font-weight:950;font-size:23px;box-shadow:0 0 42px #36ddd244;animation:logoPulse 1.5s ease-in-out infinite}
+.loader-brand{font-size:21px;font-weight:800;letter-spacing:.2px}.loader-brand span{color:#36ddd2}.loader-version{font-size:10px;color:#8997aa;letter-spacing:2px;margin-top:-8px}
+.loader-ring{width:26px;height:26px;border:2px solid #293746;border-top-color:#36ddd2;border-right-color:#7199ff;border-radius:50%;animation:loaderSpin .8s linear infinite;margin-top:4px}
+.loader-detail{font-size:11px;color:#93a0b3;text-align:center;max-width:320px;padding:0 12px}
+.loader-track{width:210px;height:3px;background:#202a37;border-radius:8px;overflow:hidden;margin-top:1px}.loader-track i{display:block;width:42%;height:100%;background:linear-gradient(90deg,#36ddd2,#7199ff);border-radius:8px;animation:loaderProgress 1.25s ease-in-out infinite}
+.loader-retry{font-size:11px;color:#a8f4ec;text-decoration:underline;background:none;border:0;display:none}
+@keyframes loaderSpin{to{transform:rotate(360deg)}}@keyframes loaderProgress{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}@keyframes logoPulse{50%{transform:scale(1.045);box-shadow:0 0 58px #36ddd266}}
 </style>
 </head>
 <body>
+<div id="loadingScreen" role="status" aria-live="polite">
+ <div class="loader-logo">OF</div>
+ <div class="loader-brand">Open<span>Flow</span></div>
+ <div class="loader-version">VIDEO EDITOR · V1.0</div>
+ <div class="loader-ring"></div>
+ <div class="loader-detail" id="loaderDetail">Preparando o espaço de edição...</div>
+ <div class="loader-track"><i></i></div>
+ <button class="loader-retry" id="loaderRetry" onclick="location.reload()">Recarregar OpenFlow</button>
+</div>
+
 <div id="app">
 <header class="top">
  <div class="brand"><div class="logo">OF</div>OpenFlow <span class="version">1.0</span></div>
@@ -64,6 +84,22 @@
 <script>
 (function(){
 "use strict";
+var loaderScreen=document.getElementById("loadingScreen");
+var loaderDetail=document.getElementById("loaderDetail");
+var loaderRetry=document.getElementById("loaderRetry");
+function showLoaderError(message){
+ if(!loaderScreen)return;
+ loaderScreen.classList.remove("loader-out");
+ var title=loaderScreen.querySelector(".loader-brand");
+ if(title)title.textContent="Não foi possível iniciar";
+ if(loaderDetail)loaderDetail.textContent=message||"Ocorreu um erro ao iniciar o editor.";
+ if(loaderRetry)loaderRetry.style.display="inline-block";
+ var ring=loaderScreen.querySelector(".loader-ring");if(ring)ring.style.display="none";
+ var track=loaderScreen.querySelector(".loader-track");if(track)track.style.display="none";
+}
+window.addEventListener("error",function(e){showLoaderError("Erro de inicialização: "+(e.message||"erro de JavaScript"))});
+window.addEventListener("unhandledrejection",function(e){showLoaderError("Falha ao carregar um recurso: "+String(e.reason||"erro desconhecido"))});
+
 var $=function(id){return document.getElementById(id)};
 var uid=function(){return Math.random().toString(36).slice(2,10)};
 var esc=function(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
@@ -215,6 +251,14 @@ $("startExport").onclick=exportVideo;
 $("fps").onchange=function(){var f=+$("fps").value;$("exportWarning").textContent=f>60?"Você selecionou mais de 60 FPS. O OpenFlow solicita "+f+" quadros por segundo, mas a taxa final depende do navegador, codec, captura de tela e hardware.":"A exportação usa o melhor codec de gravação disponível no navegador. A compatibilidade MP4 é verificada antes de exportar."};
 window.addEventListener("keydown",function(e){var tag=document.activeElement&&document.activeElement.tagName;if(["INPUT","TEXTAREA","SELECT"].indexOf(tag)>=0)return;if(e.code==="Space"){e.preventDefault();togglePlay()}if(e.key.toLowerCase()==="s"&&!e.ctrlKey){e.preventDefault();splitClip()}if(e.key==="Delete"||e.key==="Backspace")deleteClip();if(e.ctrlKey&&e.key.toLowerCase()==="d"){e.preventDefault();duplicateClip()}if(e.key==="ArrowLeft")seek(time-1/30);if(e.key==="ArrowRight")seek(time+1/30);if(e.ctrlKey&&e.key.toLowerCase()==="s"){e.preventDefault();$("saveProject").click()}});
 renderLibrary();renderTimeline();renderInspector();draw();
+var loaderElapsed=Math.max(0,700-(Date.now()-window.__openflowBootAt||0));
+setTimeout(function(){
+ if(loaderScreen&&!loaderScreen.classList.contains("loader-out")){
+  loaderScreen.classList.add("loader-out");
+  setTimeout(function(){if(loaderScreen)loaderScreen.remove()},500);
+ }
+},700);
+
 })();
 </script>
 </body></html>
