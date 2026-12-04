@@ -25,10 +25,8 @@ jobs:
           mkdir -p _site
           cp index.html _site/index.html
           touch _site/.nojekyll
-      - name: Setup Pages
+      - name: Verify GitHub Pages configuration
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - name: Upload standalone site
         uses: actions/upload-pages-artifact@v3
         with:
